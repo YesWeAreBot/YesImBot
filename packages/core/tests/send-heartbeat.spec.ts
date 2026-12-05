@@ -344,7 +344,7 @@ for (const topLevel of [undefined, false]) {
             },
             async () => ({ status: "success" }),
         );
-        const result = await (processor as any).performSingleHeartbeatWithStreaming("turn", stimulus(), () => {});
+        const result = await (processor as any).performJsonHeartbeat("turn", stimulus(), () => {});
         expect(result.continue).toBe(topLevel ?? true);
         expect(result.replySent).toBe(false);
     });

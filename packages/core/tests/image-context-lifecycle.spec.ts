@@ -65,41 +65,48 @@ it.each([state("B"), state("A", "new-message"), state("A", "msg", false, "other-
     },
 );
 
-it.each(["performSingleHeartbeat", "performSingleHeartbeatWithStreaming", "performNativeHeartbeat"])(
-    "settles image usage only on model success in %s",
-    async (method) => {
-        const { HeartbeatProcessor } = await import("../src/agent/heartbeat-processor");
-        const { Schema } = await import("koishi");
-        const f = setup();
-        let fail = true;
-        const processor = new HeartbeatProcessor(
-            {} as any,
-            {} as any,
-            {
-                contextBuilder: f.builder,
-                model: {
-                    chat: async () => {
-                        if (fail) throw new Error("upstream failed");
-                        return { text: "{}", toolCalls: [], usage: {} };
-                    },
+it.each([
+    ["performJsonHeartbeat(non-stream)", "performJsonHeartbeat", false],
+    ["performJsonHeartbeat(bounded-stream)", "performJsonHeartbeat", true],
+    ["performNativeHeartbeat", "performNativeHeartbeat", undefined],
+] as const)("settles image usage only on model success in %s", async (_label, method, useBoundedStreaming) => {
+    const { HeartbeatProcessor } = await import("../src/agent/heartbeat-processor");
+    const { Schema } = await import("koishi");
+    const f = setup();
+    let fail = true;
+    const processor = new HeartbeatProcessor(
+        {} as any,
+        {} as any,
+        {
+            contextBuilder: f.builder,
+            model: {
+                chat: async () => {
+                    if (fail) throw new Error("upstream failed");
+                    return { text: "{}", toolCalls: [], usage: {} };
                 },
-                logging: loggingStub({ debug() {}, info() {}, warn() {}, error() {}, success() {} }),
-                tool: { getAvailableTools: () => [{ name: "noop", description: "noop", parameters: Schema.object({}) }] },
-                l1: { recordThought: async () => {} },
-                prompt: {},
-                world: {},
-            } as any,
-        );
-        (processor as any)._prepareLlmRequest = async () => ({ messages: [{ role: "user", content: await f.build() }], manualRecallIds: [] });
-        (processor as any).parseAndValidateResponse = () => ({ thoughts: {}, actions: [], request_heartbeat: false });
-        const stimulus: any = { session: { platform: "test", selfId: "bot", channelId: "A", isDirect: false } };
-        await expect((processor as any)[method]("turn", stimulus, () => {})).rejects.toThrow("upstream failed");
-        expect(Array.isArray(await f.build())).toBe(true);
-        fail = false;
-        await (processor as any)[method]("turn", stimulus, () => {});
-        expect(await f.build()).toBe("prompt");
-    },
-);
+            },
+            logging: loggingStub({ debug() {}, info() {}, warn() {}, error() {}, success() {} }),
+            tool: { getAvailableTools: () => [{ name: "noop", description: "noop", parameters: Schema.object({}) }] },
+            l1: { recordThought: async () => {} },
+            prompt: {},
+            world: {},
+        } as any,
+    );
+    (processor as any)._prepareLlmRequest = async () => ({ messages: [{ role: "user", content: await f.build() }], manualRecallIds: [] });
+    (processor as any).parseAndValidateResponse = () => ({ thoughts: {}, actions: [], request_heartbeat: false });
+    const stimulus: any = { session: { platform: "test", selfId: "bot", channelId: "A", isDirect: false } };
+    await expect(
+        useBoundedStreaming === undefined
+            ? (processor as any)[method]("turn", stimulus, () => {})
+            : (processor as any)[method]("turn", stimulus, () => {}, useBoundedStreaming),
+    ).rejects.toThrow("upstream failed");
+    expect(Array.isArray(await f.build())).toBe(true);
+    fail = false;
+    await (useBoundedStreaming === undefined
+        ? (processor as any)[method]("turn", stimulus, () => {})
+        : (processor as any)[method]("turn", stimulus, () => {}, useBoundedStreaming));
+    expect(await f.build()).toBe("prompt");
+});
 
 it("keeps healthy images when a selected image cannot be decoded", async () => {
     const f = setup();

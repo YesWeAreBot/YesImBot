@@ -1,9 +1,9 @@
 import { GenerateTextResult } from "@xsai/generate-text";
 import { Context, Logger, Schema } from "koishi";
 
-import { ContextBudgetError } from "../agent/context-budget";
 import { isModelReference } from "../commands/config-check";
 import { Config } from "../config";
+import { ContextBudgetError } from "../contracts/context-budget";
 import type { LoggerService } from "../logger";
 import { recordConversationReport } from "../logger/conversation-report";
 import { systemPromptRenderers } from "../prompt/model-prompt";
@@ -110,6 +110,8 @@ class CircuitBreaker {
 
 export class ModelService extends YesImBotService<Config> {
     private readonly providerInstances = new Map<string, ProviderInstance>();
+    private readonly chatGroupSwitchers = new Map<string, ChatModelSwitcher>();
+    private resolvedTasks = new Map<string, string | undefined>();
     private logger: Logger;
     public readonly usageOwner: { context: Context };
 
@@ -134,13 +136,13 @@ export class ModelService extends YesImBotService<Config> {
     }
 
     private initializeProviders(): void {
-        this.logger.info("--- 开始初始化模型提供商 ---");
+        let totalModels = 0;
         for (const providerConfig of this.config.providers) {
             const providerId = `${providerConfig.name} (${providerConfig.type})`;
 
             const factory = ProviderFactoryRegistry.get(providerConfig.type);
             if (!factory) {
-                this.logger.error(`❌ 不支持的类型 | 提供商: ${providerId}`);
+                this.logger.error(`提供商类型不受支持 · ${providerId}`);
                 continue;
             }
 
@@ -148,12 +150,13 @@ export class ModelService extends YesImBotService<Config> {
                 const client = factory.createClient(providerConfig);
                 const instance = new ProviderInstance(this.ctx, providerConfig, client, this.logging, this.usageOwner);
                 this.providerInstances.set(instance.name, instance);
-                this.logger.success(`✅ 初始化成功 | 提供商: ${providerId} | 共 ${providerConfig.models.length} 个模型`);
+                totalModels += providerConfig.models.length;
+                this.logger.debug(`提供商就绪 · ${providerId} · ${providerConfig.models.length} 个模型`);
             } catch (error) {
-                this.logger.error(`❌ 初始化失败 | 提供商: ${providerId} | 错误: ${error.message}`);
+                this.logger.error(`提供商初始化失败 · ${providerId} · ${error.message}`);
             }
         }
-        this.logger.info("--- 模型提供商初始化完成 ---");
+        this.logger.info(`模型提供商就绪 · ${this.providerInstances.size} 个提供商 / ${totalModels} 个模型`);
     }
 
     public withUsageScope<T>(scope: UsageScope, callback: () => T): T {
@@ -203,10 +206,13 @@ export class ModelService extends YesImBotService<Config> {
         return instance ? instance.getEmbedModel(modelId) : null;
     }
 
-    /** Retain the returned switcher to preserve its round-robin cursors and breakers; each call creates a fresh one. */
+    /** 返回按模型组名托管的 ChatModelSwitcher，共享轮转游标与断路器状态。 */
     public useChatGroup(name: string): ChatModelSwitcher | undefined {
         const groupName = this.resolveGroupName(name);
         if (!groupName) return undefined;
+
+        const cached = this.chatGroupSwitchers.get(groupName);
+        if (cached) return cached;
 
         const group = this.config.modelGroups.find((g) => g?.name === groupName);
         if (!group) {
@@ -214,7 +220,9 @@ export class ModelService extends YesImBotService<Config> {
             return undefined;
         }
         try {
-            return new ChatModelSwitcher(this.ctx, group, this.getChatModel.bind(this), this.logging);
+            const switcher = new ChatModelSwitcher(this.ctx, group, this.getChatModel.bind(this), this.logging);
+            this.chatGroupSwitchers.set(groupName, switcher);
+            return switcher;
         } catch (error) {
             this.logger.error(`创建模型组 "${groupName}" 失败 | ${error.message}`);
             return undefined;
@@ -284,33 +292,34 @@ export class ModelService extends YesImBotService<Config> {
                     return false;
                 }
             });
+        (this.resolvedTasks ??= new Map()).clear();
         for (const task of new Set([...Object.keys(this.config.task), TaskType.Chat, TaskType.Embedding])) {
             const groupName = (this.config.task as Record<string, string | undefined>)[task];
             const selected = this.config.modelGroups.find((group) => group.name === groupName);
             if (task === TaskType.Embedding) {
-                if (selected && supportsEmbedding(selected)) continue;
+                if (selected && supportsEmbedding(selected)) {
+                    this.resolvedTasks.set(task, selected.name);
+                    continue;
+                }
                 const fallback = this.config.modelGroups.find(supportsEmbedding);
                 if (fallback) {
-                    (this.config.task as Record<string, string | undefined>)[task] = fallback.name;
-                    modified = true;
+                    this.resolvedTasks.set(task, fallback.name);
                     this.logger.warn(`嵌入任务配置不可用，已改用具备嵌入能力的模型组 ${fallback.name}`);
                 } else {
+                    this.resolvedTasks.set(task, undefined);
                     if (groupName !== undefined) {
-                        delete (this.config.task as Record<string, string | undefined>)[task];
-                        modified = true;
-                        this.logger.warn(`嵌入任务的模型组 ${groupName} 不可用 · 已移除该任务分配`);
+                        this.logger.warn(`嵌入任务的模型组 ${groupName} 不可用 · 已在运行期忽略该任务分配`);
                     }
                 }
             } else if (!selected) {
-                (this.config.task as Record<string, string | undefined>)[task] = defaultGroup!.name;
-                this.logger.warn(`配置错误: 为任务 ${task} 分配的模型组 ${groupName} 不存在，已自动更正为默认组 ${defaultGroup!.name}`);
-                modified = true;
+                this.resolvedTasks.set(task, defaultGroup!.name);
+                this.logger.warn(`配置错误: 为任务 ${task} 分配的模型组 ${groupName} 不存在，已在运行期回退到默认组 ${defaultGroup!.name}`);
+            } else {
+                this.resolvedTasks.set(task, selected.name);
             }
         }
         if (modified) {
             this.ctx.scope.update(this.config);
-        } else {
-            //this.logger.debug("配置验证通过");
         }
     }
 
@@ -368,7 +377,13 @@ export class ModelService extends YesImBotService<Config> {
     }
 
     public useEmbeddingGroup(name: string): ModelSwitcher<IEmbedModel> | undefined {
-        if (name === TaskType.Embedding && !this.config.task[name] && !this.config.modelGroups.some((group) => group?.name === name)) return undefined;
+        if (
+            name === TaskType.Embedding &&
+            !this.resolvedTasks?.get(name) &&
+            !this.config.task[name] &&
+            !this.config.modelGroups.some((group) => group?.name === name)
+        )
+            return undefined;
         const groupName = this.resolveGroupName(name);
         if (!groupName) return undefined; // resolveGroupName 内部会记录日志
 
@@ -387,6 +402,7 @@ export class ModelService extends YesImBotService<Config> {
     }
 
     private resolveGroupName(name: string): string | undefined {
+        if (this.resolvedTasks?.has(name)) return this.resolvedTasks.get(name);
         if (Object.hasOwn(this.config.task, name) && (this.config.task as Record<string, string>)[name]) {
             return (this.config.task as Record<string, string>)[name];
         }
@@ -546,8 +562,12 @@ class RequestExecutor {
 
             options_copy.abortSignal = options.abortSignal ? AbortSignal.any([controller.signal, options.abortSignal]) : controller.signal;
 
+            let streamStarted = false;
             options_copy.onStreamStart = () => {
+                if (streamStarted) return;
+                streamStarted = true;
                 clearTimeout(firstTokenTimeoutId);
+                options.onStreamStart?.();
             };
 
             try {

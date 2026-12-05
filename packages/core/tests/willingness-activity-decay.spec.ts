@@ -41,8 +41,8 @@ for (const [elapsed, heat] of [
         const { manager, session } = fixture();
         try {
             manager.shouldReply(session, "chat");
-            manager.startDecayCycle();
             vi.setSystemTime(START + elapsed - 1000);
+            manager.startDecayCycle();
             await vi.advanceTimersByTimeAsync(1000);
             expect(manager.getCurrentWillingness("chat")).toBeCloseTo(12 * (1 - (1 - Math.pow(0.5, 1 / 100)) * heat), 10);
         } finally {

@@ -1,4 +1,4 @@
-import type { Config } from "../config";
+import type { Config } from "../config/index";
 
 type ReferenceIssue = { path: string; message: string; signature: string; detail?: string };
 

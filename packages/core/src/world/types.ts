@@ -33,14 +33,8 @@ export interface MemberData {
 }
 
 /** 消息的数据模型 */
-export type HistoryChannelType = "private" | "guild";
-
-export interface HistoryChannelData {
-    platform: string;
-    channelId: string;
-    channelType: HistoryChannelType | "";
-    messageKeyVersion: number;
-}
+import type { HistoryChannelData, HistoryChannelType } from "../contracts/channel-metadata";
+export type { HistoryChannelData, HistoryChannelType } from "../contracts/channel-metadata";
 
 export interface MessageData {
     id: string; // 消息唯一ID
@@ -131,6 +125,7 @@ export interface AgentObservationLog {
     function: string;
     status: "success" | "failed" | string;
     result?: any;
+    metadata?: Record<string, unknown>;
     error?: any;
     /** Administrator recall input; consumption is acknowledged by its request snapshot. */
     manualRecall?: true;
@@ -266,6 +261,7 @@ export interface ContextualAgentObservation {
     function: string;
     status: "success" | "failed" | string;
     result?: any;
+    metadata?: Record<string, unknown>;
     manualRecall?: true;
     is_new?: boolean;
 }

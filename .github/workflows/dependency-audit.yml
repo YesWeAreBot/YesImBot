@@ -1,0 +1,43 @@
+name: Review dependency advisories
+
+on:
+  pull_request:
+    paths:
+      - "yarn.lock"
+      - "**/package.json"
+      - ".github/workflows/dependency-audit.yml"
+  schedule:
+    - cron: "21 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  production-audit:
+    name: Production dependency audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable --mode=skip-build
+      - run: yarn npm audit --all --recursive --environment production --severity high
+
+  full-advisory-report:
+    name: Full workspace advisory report (non-blocking)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: corepack enable
+      - run: yarn install --immutable --mode=skip-build
+      - name: Run full workspace advisory report
+        continue-on-error: true
+        run: yarn npm audit --all --recursive --severity high

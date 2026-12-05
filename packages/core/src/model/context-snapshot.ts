@@ -1,8 +1,8 @@
 import type { Context } from "koishi";
 
+import { HISTORY_CHANNELS } from "../contracts/channel-metadata";
+import { registerHistoryResetParticipant, type HistoryResetScope } from "../contracts/history-reset";
 import { estimateTokensByRegex } from "../shared/utils/toolkit";
-import { HISTORY_CHANNELS } from "../world/channel-metadata";
-import { registerHistoryResetParticipant, type HistoryResetScope } from "../world/history-reset";
 import { resolveUsageOwner, UsageOwner } from "./usage-owner";
 
 export interface ContextSnapshot {

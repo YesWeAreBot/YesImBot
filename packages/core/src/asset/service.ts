@@ -1,11 +1,11 @@
-import { createHash } from "crypto";
-import { readFileSync } from "fs";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "crypto";
+import { readFileSync, statSync } from "fs";
 import path from "path";
 import { fileURLToPath } from "url";
 
 import { GifUtil } from "@miaowfish/gifwrap";
 import { defaultFormats, Jimp } from "jimp";
-import { Context, Element, Logger, h, type Session } from "koishi";
+import { Context, Element, Logger, h } from "koishi";
 import { v4 as uuidv4 } from "uuid";
 
 import { Config } from "../config";
@@ -14,8 +14,12 @@ import { TableName } from "../shared/constants";
 import { AppError, ErrorDefinitions } from "../shared/errors";
 import { YesImBotService } from "../shared/service";
 import { formatSize, getMimeType, truncate } from "../shared/utils";
+import { conversationChannelId } from "../shared/utils/conversation-scope";
+import { downloadPublicMedia, readMediaStream, safeMediaFilename } from "./download";
 import { LocalStorageDriver } from "./drivers/local";
-import { AssetData, AssetInfo, AssetMetadata, FileResponse, ReadAssetOptions, StorageDriver } from "./types";
+import { assertImageBudget } from "./image-budget";
+import { ImageProcessor } from "./image-processor";
+import { AssetData, AssetInfo, AssetMetadata, AssetSession, FileResponse, ReadAssetOptions, StorageDriver } from "./types";
 
 const ELEMENT_TO_PROCESS = ["img", "image", "audio", "video", "file", "mface"];
 const decodableImages = new Set<string>(defaultFormats.map((format) => format().mime));
@@ -25,7 +29,20 @@ export function isImageDataUrl(value: unknown): value is string {
 }
 
 interface AssetTransformOptions {
-    session?: Pick<Session, "platform" | "bot">;
+    session?: AssetSession;
+}
+
+function assetScope(session?: AssetSession): string | undefined {
+    if (!session?.bot?.selfId || !session.channelId) return;
+    const channelId = conversationChannelId(session);
+    if (!channelId) return;
+    return JSON.stringify([
+        session.platform,
+        session.bot.selfId,
+        session.isDirect ? "private" : "channel",
+        session.isDirect ? "" : (session.guildId ?? ""),
+        channelId,
+    ]);
 }
 
 type PreparedAsset = { id: string; persisted: Promise<string> };
@@ -70,21 +87,24 @@ export class AssetService extends YesImBotService<Config> {
     // Older cache entries may contain original or corrupt data marked as JPEG.
     private static readonly PROCESSED_IMAGE_CACHE_SUFFIX = ".p.v2.jpeg";
     private static readonly LEGACY_IMAGE_CACHE_SUFFIX = ".p.jpeg";
-    private static readonly MAX_COMPRESSION_ATTEMPTS = 5; // 压缩图片时的最大尝试次数
 
     private logger: Logger;
     private storage!: StorageDriver;
     private cacheStorage!: StorageDriver;
 
     private assetEndpoint: string;
+    private readonly publicSigningKey = randomBytes(32);
+    private readonly endpointInstanceId = randomBytes(8).toString("hex");
     private readonly maxFileSizeBytes: number;
     private pendingAssets?: Map<string, PendingAsset>;
+    private readonly imageProcessor: ImageProcessor;
 
     constructor(ctx: Context, config: Config, logging: LoggerService) {
         super(ctx, config);
         this.maxFileSizeBytes = config.maxFileSize * 1024 * 1024;
         this.logger = logging.getLogger("[资源服务]");
         this.assetEndpoint = this.config.assetEndpoint ?? "";
+        this.imageProcessor = new ImageProcessor(this.config.image, this.logger);
     }
 
     public async start() {
@@ -159,8 +179,13 @@ export class AssetService extends YesImBotService<Config> {
      * @param options - 内部选项，如预设的ID
      * @returns 资源的唯一 ID
      */
-    async create(source: string | Buffer | FileResponse, metadata: AssetMetadata = {}, options: { id?: string; signal?: AbortSignal } = {}): Promise<string> {
-        const prepared = await this._prepareAsset(source, metadata, options);
+    async create(
+        source: string | Buffer | FileResponse,
+        metadata: AssetMetadata = {},
+        options: { id?: string; signal?: AbortSignal; session?: AssetSession } = {},
+    ): Promise<string> {
+        const scope = assetScope(options.session);
+        const prepared = await this._prepareAsset(source, scope ? { ...metadata, scope } : metadata, options);
         const id = await prepared.persisted;
         options.signal?.throwIfAborted();
         return id;
@@ -176,10 +201,13 @@ export class AssetService extends YesImBotService<Config> {
         signal?.throwIfAborted();
         // A cancellable writer only owns freshly generated IDs for rollback.
         if (signal && options.id !== undefined) throw new Error("Asset create options.signal cannot be combined with options.id");
-        const { data, type } = await this._getSourceBuffer(source);
+        const { data, type, filename } = await this._getSourceBuffer(source);
+        metadata = { ...metadata, filename: safeMediaFilename(metadata.filename ?? filename) };
         signal?.throwIfAborted();
         if (!data || data.length === 0) throw new Error("资源内容为空");
-        const hash = createHash("sha256").update(data).digest("hex");
+        const digest = createHash("sha256");
+        if (metadata.scope) digest.update(metadata.scope).update("\0");
+        const hash = digest.update(data).digest("hex");
         const pending = (this.pendingAssets ??= new Map());
         while (true) {
             signal?.throwIfAborted();
@@ -243,10 +271,12 @@ export class AssetService extends YesImBotService<Config> {
 
     private async _imageDimensions(data: Buffer, mime: string): Promise<{ width: number; height: number }> {
         try {
+            assertImageBudget(data, mime);
             const { width, height } = await Jimp.read(data);
             return { width, height };
         } catch (error) {
             if (mime === "image/gif") {
+                assertImageBudget(data, mime);
                 const gif = await GifUtil.read(data).catch(() => undefined);
                 if (gif) return { width: gif.width, height: gif.height };
             }
@@ -306,6 +336,8 @@ export class AssetService extends YesImBotService<Config> {
         const asset = await this._getAssetWithUpdate(id);
         if (!asset) throw new Error(`数据库中找不到资源: ${id}`);
 
+        this.assertScope(asset, options.session);
+
         const shouldProcess = options.image?.process && asset.mime.startsWith("image/");
         let finalBuffer: Buffer | undefined;
         let outputMime = asset.mime;
@@ -346,9 +378,10 @@ export class AssetService extends YesImBotService<Config> {
      * @param id - 资源 ID
      * @returns 资源的元信息，若不存在则返回 null
      */
-    async getInfo(id: string): Promise<AssetInfo | null> {
+    async getInfo(id: string, session?: AssetSession): Promise<AssetInfo | null> {
         const asset = await this._getAssetWithUpdate(id);
         if (!asset) return null;
+        this.assertScope(asset, session);
         const { hash, ...info } = asset; // 移除不应公开的 hash 字段
         return info;
     }
@@ -358,15 +391,29 @@ export class AssetService extends YesImBotService<Config> {
      * @param id - 资源 ID
      * @returns 资源的公开链接，若未配置 endpoint 则回退到 data URL
      */
-    async getPublicUrl(id: string): Promise<string> {
+    private assertScope(asset: Pick<AssetData, "metadata">, session?: AssetSession): void {
+        const scope = assetScope(session);
+        if (scope && asset.metadata.scope !== scope) throw new Error("当前会话无法访问该资源");
+    }
+
+    private signAsset(id: string, expires: number): Buffer {
+        return createHmac("sha256", this.publicSigningKey)
+            .update(JSON.stringify([this.endpointInstanceId, id, expires]))
+            .digest();
+    }
+
+    async getPublicUrl(id: string, session?: AssetSession): Promise<string> {
+        const asset = await this._getAssetWithUpdate(id);
+        if (!asset) throw new Error("找不到资源");
+        this.assertScope(asset, session);
         if (!this.assetEndpoint) {
             this.logger.warn(`未配置公开访问端点，为资源 ${id} 回退到 Base64 Data URL`);
-            return (await this.read(id, { format: "data-url" })) as string;
+            return (await this.read(id, { format: "data-url", session })) as string;
         }
 
-        await this._updateLastUsed(id); // 确保访问时更新使用时间
         const endpoint = this.assetEndpoint.endsWith("/") ? this.assetEndpoint : `${this.assetEndpoint}/`;
-        return `${endpoint}${id}`;
+        const expires = Date.now() + 5 * 60 * 1000;
+        return `${endpoint}${encodeURIComponent(id)}?expires=${expires}&instance=${this.endpointInstanceId}&signature=${this.signAsset(id, expires).toString("hex")}`;
     }
 
     /**
@@ -374,7 +421,7 @@ export class AssetService extends YesImBotService<Config> {
      * @param source - 消息字符串或元素数组
      * @returns 编码后的元素数组
      */
-    async encode(source: string | Element[]): Promise<Element[]> {
+    async encode(source: string | Element[], session?: AssetSession): Promise<Element[]> {
         const elements = typeof source === "string" ? h.parse(source) : source;
         return h.transformAsync(elements, async (element) => {
             if (!element.attrs.id) return element;
@@ -388,13 +435,13 @@ export class AssetService extends YesImBotService<Config> {
 
             try {
                 // 使用 getPublicUrl 确保逻辑统一
-                const src = await this.getPublicUrl(element.attrs.id);
+                const src = await this.getPublicUrl(element.attrs.id, session);
                 const tagName = getTagNameFromMime(info.mime);
                 const { id, ...restAttrs } = element.attrs;
                 return h(tagName, { ...restAttrs, src });
             } catch (error) {
                 this.logger.error(`获取资源 "${element.attrs.id}" 的公开链接失败: ${error.message}`);
-                return element;
+                return session ? h.text("[资源不可访问]") : element;
             }
         });
     }
@@ -408,9 +455,17 @@ export class AssetService extends YesImBotService<Config> {
         if (!ELEMENT_TO_PROCESS.includes(element.type)) return element;
         const originalUrl = element.attrs.src || element.attrs.url || element.attrs.file;
         const filename = element.attrs.filename || element.attrs.name || element.attrs.fileName;
-        if (!originalUrl) return element;
+        const scope = assetScope(options.session);
+        if (!originalUrl) {
+            if (scope && element.attrs.id && (await this.getInfo(element.attrs.id))?.metadata.scope !== scope) return h.text("[资源不可访问]");
+            return element;
+        }
+        if (!/^(?:https?:|data:|internal:)/i.test(String(originalUrl))) return h.text("[已拒绝不可信的本地媒体来源]");
         // Adapters may attach their own file IDs alongside a source URL.
-        if (element.attrs.id && (await this.getInfo(element.attrs.id))) return element;
+        if (element.attrs.id) {
+            const existing = await this.getInfo(element.attrs.id);
+            if (existing && (!scope || existing.metadata.scope === scope)) return element;
+        }
 
         // 根据元素类型和URL协议决定是否处理
         let tagName = element.type;
@@ -420,16 +475,17 @@ export class AssetService extends YesImBotService<Config> {
         }
 
         if (tagName === "file" && !String(originalUrl).startsWith("http") && !String(originalUrl).startsWith("internal:")) {
-            return element; // 只处理网络或适配器文件资源
+            return options.session ? h.text("[不支持的文件来源]") : element; // 只处理网络或适配器文件资源
         }
 
         const metadata: AssetMetadata = {
             filename,
+            scope,
             src: originalUrl,
             summary: element.attrs.summary,
         };
 
-        const { src, ...displayAttrs } = metadata;
+        const { src, scope: _scope, ...displayAttrs } = metadata;
 
         if (tagName === "img") {
             delete displayAttrs["filename"];
@@ -437,6 +493,15 @@ export class AssetService extends YesImBotService<Config> {
 
         try {
             let source: string | Buffer | FileResponse = originalUrl;
+            if (options.session && /^internal:/i.test(originalUrl)) {
+                const url = new URL(originalUrl);
+                if (!options.session.bot.selfId || !url.pathname.startsWith(`${options.session.platform}/${options.session.bot.selfId}/`))
+                    return h.text("[资源不可访问]");
+                const response = await this.ctx.satori.handleInternalRoute("GET", url);
+                if (response.status < 200 || response.status >= 300 || !response.body) throw new Error("适配器媒体返回非成功响应");
+                source = { data: Buffer.from(response.body), type: response.headers?.get("content-type") || "application/octet-stream" };
+                delete metadata.src;
+            }
             if (options.session?.platform === "slack") {
                 const url = new URL(originalUrl);
                 if (
@@ -450,17 +515,27 @@ export class AssetService extends YesImBotService<Config> {
                     const token = (options.session.bot.config as { botToken?: string }).botToken;
                     if (!token) throw new Error("Slack 私有附件缺少当前机器人鉴权");
                     const response = await this.ctx.http(originalUrl, {
-                        responseType: "arraybuffer",
+                        responseType: (raw: Response) => raw,
                         headers: { Authorization: `Bearer ${token}` },
                         redirect: "error",
                         timeout: this.config.downloadTimeout,
                     });
-                    const data = Buffer.from(response.data);
+                    const data = response.data.body
+                        ? await readMediaStream(
+                              response.data.body as ReadableStream<Uint8Array> & AsyncIterable<Uint8Array>,
+                              this.maxFileSizeBytes,
+                              response.headers.get("content-length"),
+                          )
+                        : Buffer.alloc(0);
                     const type = response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
                     source = { data, type: type || getMimeType(data) };
                     // Private downloads cannot be recovered later without their originating authorization.
                     delete metadata.src;
                 }
+            }
+            if (typeof source === "string" && /^https?:/i.test(source)) {
+                source = await downloadPublicMedia(source, this.maxFileSizeBytes, AbortSignal.timeout(this.config.downloadTimeout));
+                delete metadata.src;
             }
             if (isAsync) {
                 const { id, persisted } = await this._prepareAsset(source, metadata);
@@ -473,7 +548,7 @@ export class AssetService extends YesImBotService<Config> {
             return h(tagName, { ...displayAttrs, id });
         } catch (error) {
             this.logger.error(`资源持久化失败 (源: ${truncate(originalUrl, 100)}): ${error.message}`);
-            return element; // 失败时返回原始元素
+            return options.session ? h.text("[媒体读取失败]") : element;
         }
     }
 
@@ -497,6 +572,7 @@ export class AssetService extends YesImBotService<Config> {
         if (source.startsWith("data:")) {
             const match = source.match(/^data:.+;base64,(.*)$/);
             if (!match) throw new Error("无效的 data: URL 格式");
+            if (Buffer.byteLength(match[1], "base64") > this.maxFileSizeBytes) throw new Error("资源超出限制");
             return {
                 type: match[0].slice("data:".length).split(";")[0],
                 data: Buffer.from(match[1], "base64"),
@@ -504,6 +580,7 @@ export class AssetService extends YesImBotService<Config> {
         }
         if (source.startsWith("file://")) {
             const filepath = fileURLToPath(source);
+            if (!statSync(filepath).isFile() || statSync(filepath).size > this.maxFileSizeBytes) throw new Error("本地资源超出限制");
             const data = readFileSync(filepath);
             return {
                 type: getMimeType(data),
@@ -571,179 +648,7 @@ export class AssetService extends YesImBotService<Config> {
     }
 
     private async _processImage(buffer: Buffer, mime: string): Promise<Buffer> {
-        if (mime === "image/gif") {
-            try {
-                const gif = await GifUtil.read(buffer);
-                if (this.config.image.gifProcessingStrategy === "stitch") return await this._processGifStitch(gif);
-                if (this.config.image.gifProcessingStrategy === "firstFrame") return await this._processGifFirstFrame(gif);
-                // Legacy configurations may explicitly retain the original GIF.
-                return buffer;
-            } catch {
-                this.logger.debug("GIF 处理失败，尝试静态图片解码");
-            }
-        }
-        return this._compressAndResizeImage(buffer);
-    }
-
-    private async _compressAndResizeImage(buffer: Buffer): Promise<Buffer> {
-        const jimpInstance = await Jimp.read(buffer);
-        const { targetSize } = this.config.image;
-
-        // 调整尺寸
-        if (jimpInstance.width > targetSize || jimpInstance.height > targetSize) {
-            // 保持宽高比缩放
-            const ratio = Math.min(targetSize / jimpInstance.width, targetSize / jimpInstance.height);
-            const newWidth = Math.round(jimpInstance.width * ratio);
-            const newHeight = Math.round(jimpInstance.height * ratio);
-            jimpInstance.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 动态调整质量进行压缩
-        const maxSizeBytes = this.config.image.maxSizeMB * 1024 * 1024;
-        let quality = 90;
-        let compressedBuffer: Buffer = buffer;
-
-        for (let i = 0; i < AssetService.MAX_COMPRESSION_ATTEMPTS; i++) {
-            compressedBuffer = await jimpInstance.getBuffer("image/jpeg", { quality });
-            if (compressedBuffer.length <= maxSizeBytes) {
-                this.logger.debug(`图片压缩成功，质量: ${quality}, 大小: ${formatSize(compressedBuffer.length)}`);
-                return compressedBuffer;
-            }
-            quality -= 10;
-            this.logger.debug(`压缩后大小为 ${formatSize(compressedBuffer.length)}，超出限制，降低质量至 ${quality} 重试...`);
-        }
-
-        this.logger.warn(`无法将图片压缩到 ${this.config.image.maxSizeMB}MB 以下，将使用最后一次压缩结果`);
-        return compressedBuffer;
-    }
-
-    /**
-     * 处理GIF第一帧提取
-     * @param gif - gifwrap读取的GIF对象
-     * @returns 处理后的图片buffer
-     */
-    private async _processGifFirstFrame(gif: any): Promise<Buffer> {
-        const firstFrame = gif.frames[0];
-        const { targetSize } = this.config.image;
-
-        // 创建新的Jimp实例从第一帧数据
-        const jimpFrame = new Jimp({
-            width: firstFrame.bitmap.width,
-            height: firstFrame.bitmap.height,
-            color: 0x00000000,
-        });
-
-        // 复制像素数据
-        jimpFrame.bitmap.data = Buffer.from(firstFrame.bitmap.data);
-
-        // 调整尺寸
-        if (jimpFrame.width > targetSize || jimpFrame.height > targetSize) {
-            const ratio = Math.min(targetSize / jimpFrame.width, targetSize / jimpFrame.height);
-            const newWidth = Math.round(jimpFrame.width * ratio);
-            const newHeight = Math.round(jimpFrame.height * ratio);
-            jimpFrame.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 压缩并返回JPEG格式
-        return jimpFrame.getBuffer("image/jpeg", { quality: 85 });
-    }
-
-    /**
-     * 处理GIF动图，提取关键帧并拼接成静态图
-     */
-    private async _processGifStitch(gif: Awaited<ReturnType<typeof GifUtil.read>>): Promise<Buffer> {
-        const { gifFramesToExtract, targetSize } = this.config.image;
-        const totalFrames = gif.frames.length;
-
-        if (totalFrames <= 1) {
-            return this._processGifFirstFrame(gif);
-        }
-
-        // 限制最大帧数，防止内存溢出
-        const maxFrames = Math.min(gifFramesToExtract, totalFrames, 9); // 最多9帧
-        const frameIndices = Array.from({ length: maxFrames }, (_, i) => Math.floor(i * (totalFrames / maxFrames)));
-
-        // 预设缩略图尺寸
-        const thumbSize = Math.min(320, targetSize);
-
-        // 创建帧缩略图
-        const frames = [];
-        for (const index of frameIndices) {
-            const frame = gif.frames[index];
-
-            // 计算缩放比例
-            const ratio = Math.min(
-                thumbSize / frame.bitmap.width,
-                thumbSize / frame.bitmap.height,
-                1.0, // 不放大
-            );
-
-            const newWidth = Math.round(frame.bitmap.width * ratio);
-            const newHeight = Math.round(frame.bitmap.height * ratio);
-
-            // 创建缩略图
-            const thumb = new Jimp({
-                width: newWidth,
-                height: newHeight,
-                color: 0x00000000,
-            });
-
-            // 如果尺寸变化，先缩放原始帧
-            if (ratio < 1) {
-                const tempJimp = new Jimp({
-                    width: frame.bitmap.width,
-                    height: frame.bitmap.height,
-                    color: 0x00000000,
-                });
-                tempJimp.bitmap.data = Buffer.from(frame.bitmap.data);
-                tempJimp.resize({ w: newWidth, h: newHeight });
-                thumb.bitmap.data = Buffer.from(tempJimp.bitmap.data);
-            } else {
-                thumb.bitmap.data = Buffer.from(frame.bitmap.data);
-            }
-
-            frames.push(thumb);
-        }
-
-        // 计算拼接布局
-        const cols = Math.ceil(Math.sqrt(frames.length));
-        const rows = Math.ceil(frames.length / cols);
-
-        // 计算画布尺寸
-        const frameWidth = frames[0].width;
-        const frameHeight = frames[0].height;
-        const finalWidth = cols * frameWidth;
-        const finalHeight = rows * frameHeight;
-
-        // 创建拼接画布
-        const canvas = new Jimp({
-            width: finalWidth,
-            height: finalHeight,
-            color: 0xffffffff, // 白色背景
-        });
-
-        // 将帧拼接到画布上
-        for (let i = 0; i < frames.length; i++) {
-            const frame = frames[i];
-            const row = Math.floor(i / cols);
-            const col = i % cols;
-            const x = col * frameWidth;
-            const y = row * frameHeight;
-
-            canvas.composite(frame, x, y);
-        }
-
-        // 如果整体尺寸过大，进行最终缩放
-        const maxTotalSize = targetSize;
-        if (canvas.width > maxTotalSize || canvas.height > maxTotalSize) {
-            const ratio = Math.min(maxTotalSize / canvas.width, maxTotalSize / canvas.height);
-            const newWidth = Math.round(canvas.width * ratio);
-            const newHeight = Math.round(canvas.height * ratio);
-            canvas.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 压缩并返回JPEG格式
-        return canvas.getBuffer("image/jpeg", { quality: 80 });
+        return this.imageProcessor.process(buffer, mime);
     }
 
     private async _getAssetWithUpdate(id: string): Promise<AssetData | null> {
@@ -761,17 +666,46 @@ export class AssetService extends YesImBotService<Config> {
         const routePath = this.assetEndpoint.startsWith("/") ? this.assetEndpoint : new URL(this.assetEndpoint).pathname;
         const finalRoute = `${routePath.replace(/\/$/, "")}/:id`; // 确保路径格式正确
 
-        this.ctx.server.get(finalRoute, async (ctx) => {
+        this.ctx.server.get(finalRoute, async (ctx, next) => {
+            const instance = ctx.query.instance;
+            if (typeof instance === "string" && instance && instance !== this.endpointInstanceId) {
+                return next();
+            }
             const { id } = ctx.params;
+            ctx.set("Cache-Control", "private, no-store");
+            ctx.set("X-Content-Type-Options", "nosniff");
+            ctx.set("Content-Security-Policy", "default-src 'none'; sandbox");
             try {
+                const expires = Number(ctx.query.expires);
+                const signature = ctx.query.signature;
+                if (
+                    !Number.isSafeInteger(expires) ||
+                    expires <= Date.now() ||
+                    typeof signature !== "string" ||
+                    !/^[a-f0-9]{64}$/.test(signature) ||
+                    !timingSafeEqual(Buffer.from(signature, "hex"), this.signAsset(id, expires))
+                )
+                    throw new Error("链接无效或已过期");
                 const info = await this.getInfo(id);
                 if (!info) throw new Error("Asset not found in database");
 
                 const buffer = await this.storage.read(id);
                 ctx.status = 200;
-                ctx.set("Content-Type", info.mime);
-                ctx.set("Content-Length", info.size.toString());
-                ctx.set("Cache-Control", "public, max-age=31536000, immutable"); // 长期缓存
+                const mime = getMimeType(buffer);
+                const inline = [
+                    "image/jpeg",
+                    "image/png",
+                    "image/gif",
+                    "image/webp",
+                    "image/bmp",
+                    "image/avif",
+                    "video/mp4",
+                    "audio/mpeg",
+                    "audio/wav",
+                ].includes(mime);
+                if (!inline) ctx.attachment(safeMediaFilename(info.metadata.filename) ?? "download");
+                ctx.set("Content-Type", inline ? mime : "application/octet-stream");
+                ctx.set("Content-Length", buffer.length.toString());
                 ctx.body = buffer;
             } catch (error) {
                 // 如果是文件找不到，返回404，否则可能为其他服务器错误，但为简单起见统一返回404

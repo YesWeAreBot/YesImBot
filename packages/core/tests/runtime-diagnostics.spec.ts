@@ -19,6 +19,7 @@ it("missing embedding assignment is left unset without an embedding provider", (
         { chat: "chat" },
     );
     s.validateConfig();
+    expect(s.resolveGroupName("embed")).toBeUndefined();
     expect(s.config.task.embed).toBeUndefined();
     expect(logs.join("\n")).not.toContain("嵌入");
 });
@@ -41,7 +42,8 @@ it("embedding fallback selects a capable group instead of the first chat group",
         { chat: "chat" },
     );
     s.validateConfig();
-    expect(s.config.task.embed).toBe("embedding");
+    expect(s.resolveGroupName("embed")).toBe("embedding");
+    expect(s.config.task.embed).toBeUndefined();
 });
 it("caller cancellation is propagated without reporting a model timeout", async () => {
     const m: any = Object.create(ChatModel.prototype),

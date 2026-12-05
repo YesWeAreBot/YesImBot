@@ -2,6 +2,7 @@ import { Context, Logger, Session, Random } from "koishi";
 
 import { AssetService } from "../asset";
 import { Config } from "../config";
+import { awaitReplyTurn, guardReplySession, withReplyTurn } from "../contracts/reply-turn";
 import { ToolService } from "../extension";
 import type { LoggerService } from "../logger";
 import { withConversationLog } from "../logger/conversation";
@@ -9,7 +10,7 @@ import { recordConversationReport, withConversationReport } from "../logger/conv
 import { MemoryService } from "../memory";
 import { ChatModelSwitcher, ModelService, TaskType } from "../model";
 import { loadTemplate, PromptService } from "../prompt";
-import { awaitReplyTurn, getInstanceDirectory, guardReplySession, withReplyTurn } from "../shared";
+import { getInstanceDirectory } from "../shared";
 import { AppError, handleError } from "../shared/errors";
 import { ErrorDefinitions } from "../shared/errors/definitions";
 import { YesImBotService } from "../shared/service";
@@ -17,6 +18,7 @@ import { conversationChannelId, conversationCid } from "../shared/utils/conversa
 import { AgentStimulus, WorldStateService } from "../world";
 import { sessionChannelType } from "../world/channel-metadata";
 import { registerHistoryResetParticipant, type HistoryResetScope } from "../world/history-reset";
+import { ChannelRuntimeStore } from "./channel-runtime-store";
 import { PromptContextBuilder } from "./context-builder";
 import { matchContinuation, sameContinuation, type ContinuationMatch } from "./continuation";
 import { registerDecisionCommands } from "./decision-commands";
@@ -64,21 +66,22 @@ export class AgentCore extends YesImBotService<Config> {
     private contextBuilder: PromptContextBuilder;
     private processor: HeartbeatProcessor;
     private topics?: TopicManager;
-    private topicScores = new Map<string, Set<string>>();
+    private readonly runtime = new ChannelRuntimeStore();
+    private topicScores = this.runtime.topicScores;
 
-    private activeTurns = new Map<string, AbortController>();
-    private readonly activeTurnSettlements = new Map<string, Promise<void>>();
+    private activeTurns = this.runtime.activeTurns;
+    private readonly activeTurnSettlements = this.runtime.activeTurnSettlements;
     private replyControl: ReplyControl;
     private modelSwitcher: ChatModelSwitcher;
-    private readonly pendingAssessments = new Map<string, { controller: AbortController; stimulus: AgentStimulus<any>; token: number }>();
+    private readonly pendingAssessments = this.runtime.pendingAssessments;
     private stopped = false;
     private stimulusReady = false;
-    private startupStimuli: Array<{ stimulus: AgentStimulus<any>; ownerId?: string; generation?: number }> = [];
-    private readonly historyTargets = new Map<string, { platform: string; channelId: string; channelType?: "private" | "guild" }>();
-    private readonly resetStimuli = new Map<string, { stimulus: AgentStimulus<any>; ownerId?: string; generation?: number }>();
-    private readonly resettingHistory = new Set<HistoryResetScope>();
-    private continuationReads = new Map<string, Promise<void>>();
-    private continuationEpochs = new Map<string, object>();
+    private startupStimuli = this.runtime.startupStimuli;
+    private readonly historyTargets = this.runtime.historyTargets;
+    private readonly resetStimuli = this.runtime.resetStimuli;
+    private readonly resettingHistory = this.runtime.resettingHistory;
+    private continuationReads = this.runtime.continuationReads;
+    private continuationEpochs = this.runtime.continuationEpochs;
     private decisionJournal?: DecisionJournal;
     private readonly decisions = new DecisionRecords(1000, Date.now, (record) => {
         this.initializeDecisionJournal();
@@ -93,7 +96,7 @@ export class AgentCore extends YesImBotService<Config> {
             (message) => this.logger.warn(message),
         );
     }
-    private readonly activeDecisionIds = new Map<string, string>();
+    private readonly activeDecisionIds = this.runtime.activeDecisionIds;
 
     private recordDecision(stimulus: AgentStimulus<any>, update: Partial<DecisionRecord>): void {
         const decisionId = (stimulus as TracedStimulus).decisionId;
@@ -157,7 +160,10 @@ export class AgentCore extends YesImBotService<Config> {
     }
 
     private receiveStimulus(stimulus: TracedStimulus): void {
-        if (this.stopped || this.historyResetting(stimulus.session)) return;
+        if (this.stopped || this.historyResetting(stimulus.session)) {
+            this.releaseDiscardedCompletion(stimulus);
+            return;
+        }
         const { session, type } = stimulus;
         const channelCid = replyKey(this.replyTarget(session));
         if (this.historyTargets.size >= 1024 && !this.historyTargets.has(channelCid)) this.historyTargets.delete(this.historyTargets.keys().next().value!);
@@ -196,6 +202,7 @@ export class AgentCore extends YesImBotService<Config> {
     private assessStimulus(stimulus: TracedStimulus, channelCid: string): void {
         const { session, type } = stimulus;
         if (!this.allowedCategories(stimulus).length) {
+            this.releaseDiscardedCompletion(stimulus);
             const rule = this.replyControl.peek(this.replyTarget(session));
             const expiry = rule?.expiresAt ? new Date(rule.expiresAt).toISOString() : "无到期时间";
             this.logger.debug(`跳过意愿判定 · 管理员暂停回复 · 抑制类别 ${rule?.blocked.join(", ") || "未知"} · ${expiry}`);
@@ -203,6 +210,7 @@ export class AgentCore extends YesImBotService<Config> {
             return;
         }
         if (this.worldState.isBotMuted(conversationCid(session), session.selfId)) {
+            this.releaseDiscardedCompletion(stimulus);
             this.logger.debug("跳过意愿判定 · 机器人被禁言");
             this.recordDecision(stimulus, { stage: "blocked", reason: "muted" });
             return;
@@ -424,8 +432,10 @@ export class AgentCore extends YesImBotService<Config> {
                         this.recordDecision(stimulus, { stage: "blocked", reason: "muted", success: false });
                         return;
                     }
-                    this.cancelAssessment(channelCid);
-                    this.willing.handlePreReply(channelCid);
+                    if (stimulus.type !== "background_task_completion") {
+                        this.cancelAssessment(channelCid);
+                        this.willing.handlePreReply(channelCid);
+                    }
                     success = await withReplyTurn(
                         valid,
                         async () => {
@@ -455,6 +465,7 @@ export class AgentCore extends YesImBotService<Config> {
                     });
                     throw error;
                 } finally {
+                    this.releaseDiscardedCompletion(stimulus);
                     if (this.activeTurns.get(channelCid) === controller) this.activeTurns.delete(channelCid);
                     this.activeDecisionIds.delete(channelCid);
                     if (this.activeTurnSettlements.get(channelCid) === localSettlement) this.activeTurnSettlements.delete(channelCid);
@@ -462,7 +473,12 @@ export class AgentCore extends YesImBotService<Config> {
                 }
 
                 const replyTopic = (stimulus as TracedStimulus).scoringTopic ?? (stimulus as TracedStimulus).topic;
-                if (success && valid() && (!replyTopic || this.topicScores.get(channelCid)?.has(replyTopic.scoreKey))) {
+                if (
+                    stimulus.type !== "background_task_completion" &&
+                    success &&
+                    valid() &&
+                    (!replyTopic || this.topicScores.get(channelCid)?.has(replyTopic.scoreKey))
+                ) {
                     const scoreKey = replyTopic?.scoreKey ?? channelCid;
                     const willingnessBeforeReply = this.willing.getCurrentWillingness(scoreKey);
                     this.willing.handlePostReply(stimulus.session, scoreKey, 0, channelCid);
@@ -489,7 +505,10 @@ export class AgentCore extends YesImBotService<Config> {
                 });
             },
             deps.logging,
-            (stimulus, stage, reason) => this.recordDecision(stimulus, { stage, reason }),
+            (stimulus, stage, reason) => {
+                if (stage === "cancelled") this.releaseDiscardedCompletion(stimulus);
+                this.recordDecision(stimulus, { stage, reason });
+            },
         );
 
         this.ctx.on("agent/bot-muted", (target) => {
@@ -731,6 +750,7 @@ export class AgentCore extends YesImBotService<Config> {
         const { type, session } = stimulus;
         const allowed = this.allowedCategories(stimulus);
         if (!allowed.length) {
+            this.releaseDiscardedCompletion(stimulus);
             this.recordDecision(stimulus, { stage: "blocked", reason: "reply_suppressed", allowed: [] });
             this.logger.debug("跳过意愿判定 · 管理员暂停回复");
             return;
@@ -738,6 +758,7 @@ export class AgentCore extends YesImBotService<Config> {
         const channelCid = replyKey(this.replyTarget(session));
 
         if (this.worldState.isBotMuted(conversationCid(session), session.selfId)) {
+            this.releaseDiscardedCompletion(stimulus);
             this.recordDecision(stimulus, { stage: "blocked", reason: "muted" });
             this.logger.debug("跳过意愿判定 · 机器人被禁言");
             return;
@@ -835,18 +856,16 @@ export class AgentCore extends YesImBotService<Config> {
                 return;
             }
         } else if (type === "background_task_completion") {
-            const completion = this.toolService?.background?.consumeCompletion(session, stimulus.payload);
-            if (!completion) return;
-            const result = this.willing.addBackgroundWillingness(session, channelCid, completion.gain);
-            const roll = completion.wake ? Math.random() : undefined;
-            decision = completion.wake && result.probability > (roll ?? 1);
-            this.recordDecision(stimulus, { stage: "calculated", decision, allowed, score: result.score, probability: result.probability, roll });
+            if (!this.toolService?.background?.consumeCompletion(session, stimulus.payload)) return;
+            decision = true;
+            this.recordDecision(stimulus, { stage: "calculated", decision, allowed, reason: "background_task_continuation" });
         } else {
             decision = true;
             this.recordDecision(stimulus, { stage: "calculated", decision, allowed });
         }
 
         if (!decision || !allowSchedule) {
+            this.releaseDiscardedCompletion(stimulus);
             this.recordDecision(stimulus, !allowSchedule ? { stage: "skipped", reason: "not_scheduled" } : { stage: "skipped" });
             return;
         }
@@ -857,7 +876,9 @@ export class AgentCore extends YesImBotService<Config> {
 
     public async stop(): Promise<void> {
         this.stopped = true;
+        for (const pending of this.startupStimuli) this.releaseDiscardedCompletion(pending.stimulus);
         this.startupStimuli.length = 0;
+        for (const pending of this.resetStimuli.values()) this.releaseDiscardedCompletion(pending.stimulus);
         this.resetStimuli.clear();
         this.historyTargets.clear();
         for (const channelCid of this.pendingAssessments.keys()) this.cancelAssessment(channelCid, false);
@@ -911,6 +932,12 @@ export class AgentCore extends YesImBotService<Config> {
 
     private replyTarget(session: Session): ReplyTarget {
         return { platform: session.platform, selfId: session.selfId, channelId: session.channelId!, guildId: session.guildId, isDirect: session.isDirect };
+    }
+
+    private releaseDiscardedCompletion(stimulus: AgentStimulus<any>): void {
+        if (stimulus.type === "background_task_completion") {
+            this.toolService?.background?.releaseCompletion?.(stimulus.session, stimulus.payload);
+        }
     }
 
     private allowedCategories(stimulus: AgentStimulus<any>): ReplyCategory[] {

@@ -1,13 +1,12 @@
 import { Logger, Schema } from "koishi";
 import { v4 as uuidv4 } from "uuid";
 
-import type { ToolError } from "../../extension/types";
-import type { ConversationReport } from "../../logger/conversation-report";
 import { sanitizeDiagnostic, redactDiagnosticText } from "../../shared/diagnostic-sanitizer";
 import { truncate } from "../../shared/utils";
 import { conversationMask, conversationReportSecrets } from "./conversation-privacy";
 import { ErrorDefinitions, type ErrorCategory } from "./definitions";
 import { diagnosticId, diagnosticCode, summarizeContext, summarizeError } from "./report-summary";
+import type { ConversationReport, ToolError } from "./types";
 
 // --- 错误上报模块 ---
 

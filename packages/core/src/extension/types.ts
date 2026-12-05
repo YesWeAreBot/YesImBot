@@ -95,6 +95,8 @@ export interface ToolDefinition<TParams = any> {
     name: string;
     description: string;
     parameters: Schema<TParams>;
+    /** Original schema supplied by validated bridges such as MCP. */
+    parametersJSONSchema?: Record<string, any>;
     isSupported?: (session: Session) => boolean;
     /** False or an explanatory string hides/rejects this tool for the request. */
     isAvailable?: (context?: ToolExecutionContext) => boolean | string;
@@ -106,18 +108,8 @@ export interface ToolDefinition<TParams = any> {
 /**
  * 标准化的工具错误接口
  */
-export interface ToolError {
-    /** 错误的类型或名称 (例如: 'ValidationError', 'APIFailure', 'RuntimeError') */
-    name: string;
-    /** 人类可读的错误信息 */
-    message: string;
-    /** 错误是否可重试 */
-    retryable?: boolean;
-    code?: string;
-    errorId?: string;
-    category?: ErrorCategory;
-    suggestion?: string;
-}
+import type { ToolError } from "../contracts/diagnostics";
+export type { ToolError } from "../contracts/diagnostics";
 
 /**
  * 标准化的工具调用结果

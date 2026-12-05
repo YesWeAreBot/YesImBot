@@ -16,6 +16,32 @@ export type SemanticMemoryScope = { platform: string; channelId: string } | { ty
 export type MemorySearchResult = MemoryChunkData & { similarity: number; retrievalMethod: "semantic" | "keyword" | "hybrid" };
 export type MemoryTarget = { platform: string; channelId: string; channelType?: HistoryChannelType };
 
+export interface VectorSearchCandidate {
+    chunk: MemoryChunkData;
+    similarity: number;
+}
+
+/** 向量检索索引抽象：默认使用有界内存余弦扫描，可替换为外部向量索引（如 sqlite-vec / HNSW）。 */
+export interface VectorIndexAdapter {
+    score(queryVector: readonly number[], candidates: readonly MemoryChunkData[], minSimilarity: number): VectorSearchCandidate[];
+}
+
+export class InMemoryCosineVectorAdapter implements VectorIndexAdapter {
+    public score(queryVector: readonly number[], candidates: readonly MemoryChunkData[], minSimilarity: number): VectorSearchCandidate[] {
+        const results: VectorSearchCandidate[] = [];
+        for (const chunk of candidates) {
+            if (!chunk.embedding || chunk.embedding.length !== queryVector.length) continue;
+            const similarity = cosineSimilarity(queryVector as number[], chunk.embedding);
+            if (Number.isFinite(similarity) && similarity >= minSimilarity) {
+                results.push({ chunk, similarity });
+            }
+        }
+        return results;
+    }
+}
+
+const DEFAULT_MAX_SCAN_CHUNKS = 200;
+
 function splitContent(content: string, takeFirstHalf: boolean): string {
     const lines = content.split("\n").filter((line) => line.trim() !== "");
     if (lines.length <= 1) return content;
@@ -44,6 +70,7 @@ export class SemanticMemoryManager {
         config: HistoryConfig,
         logging: LoggerService,
         private readonly model: ModelService,
+        private readonly vectorIndex: VectorIndexAdapter = new InMemoryCosineVectorAdapter(),
     ) {
         this.ctx = ctx;
         this.config = config;
@@ -339,6 +366,7 @@ export class SemanticMemoryManager {
         }
         const keywordChunks = await recallKeywordCandidates(this.ctx.database, queryText, options);
         if (!vector && !keywordChunks.length) return [];
+        const maxScan = Math.max(k * 4, Math.min(1000, Number((this.config.l2_memory as { maxScanChunks?: number }).maxScanChunks) || DEFAULT_MAX_SCAN_CHUNKS));
         const semanticChunks = vector
             ? (
                   await this.ctx.database.get(
@@ -349,10 +377,10 @@ export class SemanticMemoryManager {
                           startTimestamp: { $gte: options.startTimestamp || new Date(0) },
                           endTimestamp: { $lte: options.endTimestamp || new Date() },
                       },
-                      { limit: 200, sort: { endTimestamp: "desc" } },
+                      { limit: maxScan, sort: { endTimestamp: "desc" } },
                   )
               )
-                  .slice(0, 200)
+                  .slice(0, maxScan)
                   .filter((chunk) => withinRecallScope(chunk, options!))
             : [];
         if (target && this.generation(target) !== generation) return [];
@@ -362,12 +390,18 @@ export class SemanticMemoryManager {
         ];
         const validChunks = vector ? allChunks.filter((chunk) => chunk.embedding?.length === vector.length) : [];
         if (vector && validChunks.length < allChunks.length) void this.rebuildIndex();
+        const semanticScoreMap = new Map<string, number>();
+        if (vector) {
+            for (const match of this.vectorIndex.score(vector, allChunks, minAllowedSim)) {
+                semanticScoreMap.set(match.chunk.id, match.similarity);
+            }
+        }
         const tokens = recallTokens(queryText);
         const relevance = (chunk: MemoryChunkData): number => {
-            const semantic = vector && chunk.embedding?.length === vector.length ? cosineSimilarity(vector, chunk.embedding) : 0;
+            const semantic = semanticScoreMap.get(chunk.id) ?? 0;
             const lexical = options.platform && options.channelId ? keywordRelevance(chunk.content, tokens) : 0;
             // A lexical score denotes lexical evidence, never a fabricated cosine similarity.
-            return Math.max(Number.isFinite(semantic) && semantic >= minAllowedSim ? semantic : 0, lexical);
+            return Math.max(semantic, lexical);
         };
         // 各会话分别建立时间线，宽范围检索也不能把不同会话作为邻居。
         allChunks.sort((a, b) => new Date(a.startTimestamp).getTime() - new Date(b.startTimestamp).getTime());

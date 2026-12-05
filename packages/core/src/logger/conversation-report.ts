@@ -1,11 +1,13 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
+import type {
+    ConversationIdentity as Identity,
+    ConversationIdentityKind as IdentityKind,
+    ConversationReport,
+    ConversationReportEntry as Entry,
+} from "../contracts/diagnostics";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
-
-type IdentityKind = "user" | "channel" | "message" | "bot";
-type Identity = { id: string; kind: IdentityKind };
-type Entry = { timestamp: string; kind: string; turnId?: string; messageId?: string; data: unknown };
-export type ConversationReport = { entries: Entry[]; identities: Identity[]; omitted: number };
+export type { ConversationReport } from "../contracts/diagnostics";
 
 export interface ReportTarget {
     platform?: string;

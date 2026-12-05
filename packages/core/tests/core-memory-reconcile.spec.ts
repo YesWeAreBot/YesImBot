@@ -3,8 +3,9 @@ import os from "node:os";
 import path from "node:path";
 
 import { Context } from "koishi";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 
+import { MemoryBlock } from "../src/memory/memory-block";
 import { MemoryService } from "../src/memory/service";
 import { MustacheRenderer } from "../src/prompt/renderer";
 
@@ -35,4 +36,26 @@ it("reconciles deleted, recreated and atomically replaced core files without rev
     expect(render()).toBe("replaced");
     await service.loadCoreMemoryBlocks();
     expect(service.getMemoryBlocksForRendering()).toHaveLength(1);
+});
+
+it("skips re-parsing unchanged core memory files across startup and reloads", async (t) => {
+    const directory = await mkdtemp(path.join(os.tmpdir(), "yib-memory-cache-"));
+    const file = path.join(directory, "persona.md");
+    await writeFile(file, text("persona", "stable"));
+    const ctx = new Context();
+    const service = new MemoryService(ctx, { coreMemoryPath: directory } as any, { getLogger: () => ({ warn() {}, error() {}, debug() {} }) } as any);
+    const spy = vi.spyOn(MemoryBlock, "createFromFile");
+    t.onTestFinished(async () => {
+        spy.mockRestore();
+        service.stop();
+        await ctx.stop();
+        await rm(directory, { recursive: true, force: true });
+    });
+
+    await service.start();
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    await service.loadCoreMemoryBlocks();
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(service.getMemoryBlocksForRendering()[0]?.content).toBe("stable");
 });
