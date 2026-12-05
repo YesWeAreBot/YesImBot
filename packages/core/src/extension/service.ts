@@ -2,9 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { Context, ForkScope, h, Logger, Schema, Session } from "koishi";
 
-import { DEFAULT_BACKGROUND_TOOLS } from "../agent/config";
-import { assertReplyTurn, awaitReplyTurn, guardReplySession, replyTurnSignal, withReplyTurnGuard } from "../agent/reply-turn";
 import { Config } from "../config";
+import { DEFAULT_BACKGROUND_TOOLS } from "../contracts/background-tools";
+import { sessionChannelType } from "../contracts/channel-metadata";
+import { registerHistoryResetParticipant } from "../contracts/history-reset";
+import { assertReplyTurn, awaitReplyTurn, guardReplySession, replyTurnSignal, withReplyTurnGuard } from "../contracts/reply-turn";
 import type { LoggerService } from "../logger";
 import { conversationLogPrefix, withConversationLog } from "../logger/conversation";
 import { PromptService } from "../prompt";
@@ -15,8 +17,6 @@ import { YesImBotService } from "../shared/service";
 import { isEmpty, stringify } from "../shared/utils";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
 import type { WorldStateService } from "../world";
-import { sessionChannelType } from "../world/channel-metadata";
-import { registerHistoryResetParticipant } from "../world/history-reset";
 import { withModelMessageOrigin } from "../world/message-origin";
 import { BackgroundTools } from "./background-tools";
 import CommandExtension from "./builtin/command";
@@ -25,6 +25,7 @@ import InteractionsExtension from "./builtin/interactions";
 import MemoryExtension from "./builtin/memory";
 import QManagerExtension from "./builtin/qmanager";
 import SearchExtension from "./builtin/search";
+import { convertCommandParams, parseCommandParams, toolEventSummary } from "./command-params";
 import { extractMetaFromSchema, Failed, isReadOnlyTool } from "./helpers";
 import { toolJSONSchema } from "./json-schema";
 import { processParams } from "./parameter-view";
@@ -34,92 +35,6 @@ import { IExtension, ToolCallResult, ToolDefinition, ToolSchema, ToolExecutionCo
 const backgroundToolChoices = new WeakMap<object, Map<ToolService, ToolDefinition[]>>();
 
 /** Model-facing status only; the complete receipt remains separate audit data. */
-function toolEventSummary(name: string, result: ToolCallResult): string {
-    const operation = name.replace(/\p{Cc}/gu, "").slice(0, 128);
-    const state = result.metadata?.execution?.timedOut ? "执行超时" : result.status === "success" ? "已返回成功回执" : "已返回失败回执";
-    if (name === "send_message" && result.status === "success" && result.metadata?.intentionalSilence === true)
-        return `工具 ${operation} 已结束发送动作，本次保持沉默。`;
-    const delivery = result.metadata?.delivery;
-    if (name !== "send_message" || !delivery) return `工具 ${operation} ${state}。`;
-    const count = Array.isArray(delivery.messageIds) ? new Set(delivery.messageIds.filter((id: unknown) => typeof id === "string" && id.trim())).size : 0;
-    const segments =
-        Number.isSafeInteger(delivery.sentMessages) &&
-        delivery.sentMessages >= 0 &&
-        Number.isSafeInteger(delivery.totalMessages) &&
-        delivery.totalMessages >= delivery.sentMessages
-            ? `，已完整发送 ${delivery.sentMessages}/${delivery.totalMessages} 段`
-            : "";
-    const unknown = delivery.deliveryUnknown === true || delivery.inFlight === true ? "；仍有消息送达结果未知" : "";
-    return `工具 ${operation} ${state}；已确认 ${count} 条消息${segments}${unknown}。${result.status !== "success" || unknown ? "请勿自动重发。" : ""}`;
-}
-
-/** Keep JSON containers and quoted values intact before Koishi's tool-schema validation. */
-function parseCommandParams(source: string): Record<string, string> {
-    const result: Record<string, string> = Object.create(null);
-    let position = 0;
-    while (position < source.length) {
-        while (/\s/.test(source[position] || "") && position < source.length) position++;
-        if (position === source.length) break;
-        const match = /^(\w+)=/.exec(source.slice(position));
-        if (!match) throw new Error("参数应使用 key=value 格式");
-        position += match[0].length;
-        const start = position;
-        const stack: string[] = [];
-        let quote = "";
-        for (; position < source.length; position++) {
-            const char = source[position];
-            if (quote) {
-                if (char === "\\") position++;
-                else if (char === quote) quote = "";
-            } else if (char === '"' || char === "'") quote = char;
-            else if (char === "{" || char === "[") stack.push(char === "{" ? "}" : "]");
-            else if (char === "}" || char === "]") {
-                if (stack.pop() !== char) throw new Error("JSON 括号不匹配");
-            } else if (/\s/.test(char) && !stack.length) break;
-        }
-        if (quote || stack.length) throw new Error("参数中的引号或 JSON 括号未闭合");
-        let value = source.slice(start, position);
-        if (!value) throw new Error(`参数 ${match[1]} 缺少值`);
-        if (value.startsWith('"') && value.endsWith('"')) value = JSON.parse(value);
-        else if (value.startsWith("'") && value.endsWith("'")) value = value.slice(1, -1).replace(/\\(['\\])/g, "$1");
-        result[match[1]] = value;
-    }
-    return result;
-}
-
-function parameterSchemas(schema: Schema, name: string): Schema[] {
-    if (schema.type === "object") return schema.dict?.[name] ? [schema.dict[name]] : [];
-    if (schema.type === "union" || schema.type === "intersect") return (schema.list || []).flatMap((branch) => parameterSchemas(branch, name));
-    if (schema.type === "transform" && schema.inner) return parameterSchemas(schema.inner, name);
-    return [];
-}
-
-/** Prefer valid strings (notably long IDs); parse JSON only when the declared input rejects a string. */
-function convertCommandParams(schema: Schema | undefined, params: Record<string, string>): Record<string, unknown> {
-    return Object.fromEntries(
-        Object.entries(params).map(([name, value]) => {
-            const candidates = schema ? parameterSchemas(schema, name) : [];
-            const accepts = (input: unknown) =>
-                candidates.some((candidate) => {
-                    try {
-                        candidate(input);
-                        return true;
-                    } catch {
-                        return false;
-                    }
-                });
-            if (accepts(value)) return [name, value];
-            try {
-                const parsed: unknown = JSON.parse(value);
-                if (accepts(parsed)) return [name, parsed];
-            } catch {
-                /* Full tool-schema validation reports invalid input below. */
-            }
-            return [name, value];
-        }),
-    );
-}
-
 /**
  * ToolService
  * 负责注册、管理和提供所有扩展和工具。
@@ -317,7 +232,7 @@ export class ToolService extends YesImBotService<Config> {
                         const value: unknown = JSON.parse(params);
                         if (!value || Array.isArray(value) || typeof value !== "object") throw new Error("参数必须为 JSON 对象");
                         parsedParams = value as Record<string, unknown>;
-                    } else parsedParams = convertCommandParams(tool.parameters, parseCommandParams(params));
+                    } else parsedParams = convertCommandParams(tool.parameters, parseCommandParams(params), tool.parametersJSONSchema);
                 } catch (error) {
                     return `参数解析失败：${error.message}\n请检查您的参数格式是否正确（key=value）。`;
                 }
@@ -521,7 +436,7 @@ export class ToolService extends YesImBotService<Config> {
 
             const display = metadata.display || metadata.name;
 
-            this._logger.info(`正在注册扩展: "${display}"`);
+            this._logger.debug(`注册扩展 · ${display}`);
             this.extensions.set(metadata.name, extensionInstance);
 
             if (extensionInstance.tools) {

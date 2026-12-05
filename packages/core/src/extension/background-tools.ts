@@ -2,11 +2,11 @@ import { randomUUID } from "node:crypto";
 
 import { Context, Schema, Session } from "koishi";
 
-import { DEFAULT_BACKGROUND_TOOLS, type BackgroundToolsConfig } from "../agent/config";
-import { guardReplySession, withReplyTurn } from "../agent/reply-turn";
+import { DEFAULT_BACKGROUND_TOOLS, type BackgroundToolsConfig } from "../contracts/background-tools";
+import { sessionChannelType } from "../contracts/channel-metadata";
+import { guardReplySession, withReplyTurn } from "../contracts/reply-turn";
 import { conversationChannelId, conversationCid } from "../shared/utils/conversation-scope";
 import type { WorldStateService } from "../world";
-import { sessionChannelType } from "../world/channel-metadata";
 import { BackgroundTaskRegistry, type BackgroundTaskSettlement, type TaskSnapshot } from "./background-tasks";
 import type { ToolService } from "./service";
 import type { ToolCallResult, ToolExecutionContext } from "./types";
@@ -218,6 +218,7 @@ export class BackgroundTools {
             },
             valid,
             timeoutMs,
+            context.purpose === "resume",
         );
         this.contexts.set(task.id, context);
         if (!requestId || context.purpose === "prefetch") this.registry.sealRequest(context.owner, group);
@@ -273,9 +274,13 @@ export class BackgroundTools {
         try {
             owned.forEach((context) => context.assertCurrent());
         } catch {
+            this.registry.releaseContinuation(event.owner, event.requestId);
             return;
         }
-        if (owned.some((context) => context.purpose !== "resume")) return;
+        if (owned.some((context) => context.purpose !== "resume")) {
+            this.registry.releaseContinuation(event.owner, event.requestId);
+            return;
+        }
         const session = owned[0].session;
         const token = {};
         const payload = { taskIds: [...event.taskIds], requestId: event.requestId, outcome: event.outcome, [completionToken]: token };
@@ -302,7 +307,14 @@ export class BackgroundTools {
         }
     }
     public consumeCompletion(session: Session, payload: BackgroundCompletionPayload) {
-        if (!this.isCompletionCurrent(session, payload)) return;
+        if (!this.isCompletionCurrent(session, payload)) {
+            try {
+                this.registry.releaseContinuation(this.owner(session), payload.requestId);
+            } catch {
+                /* Session may already be invalidated. */
+            }
+            return;
+        }
         const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
         if (completion.consumed) return;
         completion.consumed = true;
@@ -341,7 +353,11 @@ export class BackgroundTools {
                 };
             }),
         );
-        if (!this.isCompletionCurrent(session, payload)) throw new Error("后台任务续接已失效");
+        if (!this.isCompletionCurrent(session, payload)) {
+            this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+            throw new Error("后台任务续接已失效");
+        }
+        this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
         return {
             requestId: completion.requestId,
             originalMessageId: source.messageId,

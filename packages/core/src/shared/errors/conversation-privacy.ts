@@ -1,4 +1,4 @@
-import type { ConversationReport } from "../../logger/conversation-report";
+import type { ConversationReport } from "./types";
 
 type IdentityKind = ConversationReport["identities"][number]["kind"];
 

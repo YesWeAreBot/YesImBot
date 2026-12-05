@@ -1,18 +1,12 @@
-import { readFileSync } from "fs";
-import path from "path";
-
 import { Computed, Schema } from "koishi";
 
 import { SystemConfig } from "../config";
-import { PROMPTS_DIR } from "../shared/constants";
+import { DEFAULT_BACKGROUND_TOOLS, type BackgroundToolsConfig } from "../contracts/background-tools";
+import { MultiModalSystemBaseTemplate, SystemBaseTemplate, UserBaseTemplate } from "../contracts/prompt-templates";
 import type { TopicConfig } from "./topics";
 
-export const SystemBaseTemplate = readFileSync(path.resolve(PROMPTS_DIR, "memgpt_v2_chat.txt"), "utf-8");
-export const UserBaseTemplate = readFileSync(path.resolve(PROMPTS_DIR, "user_base.txt"), "utf-8");
-export const MultiModalSystemBaseTemplate = `Images that appear in the conversation will be provided first, numbered in the format 'Image #[ID]:'.
-In the subsequent conversation text, placeholders in the format <img id="[ID]" /> will be used to refer to these images.
-Please participate in the conversation considering the full context of both images and text.
-If image data is not provided, use \`get_image_description\` to describe the image.`;
+export { DEFAULT_BACKGROUND_TOOLS, type BackgroundToolsConfig } from "../contracts/background-tools";
+export { MultiModalSystemBaseTemplate, SystemBaseTemplate, UserBaseTemplate } from "../contracts/prompt-templates";
 
 export type ChannelDescriptor = {
     platform: string;
@@ -238,16 +232,6 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
     detail: Schema.union(["low", "high", "auto"]).default("low").description("图片细节程度"),
 });
 
-export const DEFAULT_BACKGROUND_TOOLS = ["web_search", "fetch_webpage", "get_image_description"];
-
-export interface BackgroundToolsConfig {
-    enabled: boolean;
-    allowedTools?: string[];
-    maxConcurrent: number;
-    maxRetained: number;
-    timeoutMs: number;
-}
-
 export type AgentBehaviorConfig = ArousalConfig &
     WillingnessConfig &
     VisionConfig & {
@@ -257,7 +241,8 @@ export type AgentBehaviorConfig = ArousalConfig &
     } & {
         replySuppression?: { defaultDurationSeconds: number };
         decisionRecording?: { enabled: boolean; directory: string; maxEntries: number; maxBytes: number; retentionHours: number };
-        streamAction: boolean;
+        /** @internal 流式解析已合并为默认有限选项，不再暴露于 Koishi 配置面板 */
+        streamAction?: boolean;
         nativeToolCalling?: boolean;
         nativeToolCorrectionRetries?: number;
         backgroundTools?: BackgroundToolsConfig;
@@ -288,7 +273,6 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             .max(Number.MAX_SAFE_INTEGER)
             .default(1)
             .description("原生工具调用参数或格式异常时的追加纠正次数，默认 1；0 关闭自动纠正。仅在工具尚未执行时生效，多次纠正会增加请求耗时与用量"),
-        streamAction: Schema.boolean().default(false).experimental().description("实验性流式动作处理"),
         contextInputBudgetTokens: Schema.natural()
             .default(16000)
             .description("上下文软输入预算（估算 Token，默认 16000；0 关闭）。优先保留本次触发消息、引用原文和近期完整轮次；模型容量与输出预留仍独立检查"),

@@ -8,7 +8,6 @@ import { v4 as uuidv4 } from "uuid";
 
 import { assertReplyTurn, guardReplySession, isReplyTurnCancelled, replyTurnSignal, withReplyTurnGuard } from "../agent/reply-turn";
 import { ToolSchema, ToolService } from "../extension";
-import { isReadOnlyTool } from "../extension/helpers";
 import { toolJSONSchema } from "../extension/json-schema";
 import { processParams } from "../extension/parameter-view";
 import type { LoggerService } from "../logger";
@@ -25,7 +24,10 @@ import { conversationChannelId, conversationCid } from "../shared/utils/conversa
 import { AgentResponse, AgentStimulus, WorldStateService } from "../world";
 import { InteractionManager } from "../world/interaction-manager";
 import { manualRecallOwners } from "../world/manual-recall";
+import { ActionExecutor, jsonPlanError, replyTurnOutcomeLabel, type ReplySilence, type ReplyTurnOutcome } from "./action-executor";
 import { AgentBehaviorConfig, UserBaseTemplate } from "./config";
+
+export type { ReplyTurnOutcome } from "./action-executor";
 import { estimateContextTokens } from "./context-budget";
 import { PromptContextBuilder } from "./context-builder";
 import { deriveConversationFocus, FocusedWorldState, packWorldState } from "./context-packing";
@@ -35,34 +37,6 @@ const NATIVE_SILENCE_TOOL = "end_turn_without_reply";
 const NATIVE_SYSTEM_PROMPT =
     "本轮启用原生工具调用。请通过工具接口执行动作，不要输出 JSON actions；需要先查询时，先调用查询工具，获得结果后下一轮再决策。使用 send_message 发送回复。决定沉默时仅调用 end_turn_without_reply，结束本轮。";
 const escapeMetadata = (value: unknown) => JSON.stringify(value).replace(/[<>&]/g, (character) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[character]!);
-
-/** Validate the complete model plan before any real action is admitted. */
-function jsonPlanError(value: unknown): string | undefined {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return "Response must be an object.";
-    const data = value as Record<string, unknown>;
-    if (!data.thoughts || typeof data.thoughts !== "object" || Array.isArray(data.thoughts)) return "thoughts must be an object.";
-    if (!Array.isArray(data.actions)) return "actions must be an array.";
-    for (const [index, item] of data.actions.entries()) {
-        if (!item || typeof item !== "object" || Array.isArray(item)) return `actions[${index}] must be an object.`;
-        const action = item as Record<string, unknown>;
-        if (typeof action.function !== "string" || !action.function.trim()) return `actions[${index}].function must be a nonempty string.`;
-        if (action.params !== undefined && (!action.params || typeof action.params !== "object" || Array.isArray(action.params)))
-            return `actions[${index}].params must be an object when provided.`;
-    }
-}
-
-type ReplySilence = "explicit_silence" | "empty_send";
-export type ReplyTurnOutcome = "cancelled" | "partial_delivery" | "failed" | "sent" | "no_reply" | ReplySilence;
-
-const replyTurnOutcomeLabel: Record<ReplyTurnOutcome, string> = {
-    cancelled: "已取消",
-    partial_delivery: "部分送达后失败",
-    failed: "失败",
-    sent: "已确认发送",
-    no_reply: "无消息发送",
-    explicit_silence: "模型主动沉默",
-    empty_send: "合法空发送",
-};
 
 type HeartbeatResult = { continue: boolean; replySent: boolean; failed?: boolean; silence?: ReplySilence };
 
@@ -78,6 +52,7 @@ export class HeartbeatProcessor {
     private readonly interactionManager: InteractionManager;
     private readonly contextBuilder: PromptContextBuilder & { getAttachedImageIds?: (messages: Message[]) => string[] };
     private readonly world: WorldStateService;
+    private actionExecutor?: ActionExecutor;
 
     constructor(
         private readonly ctx: Context,
@@ -99,6 +74,7 @@ export class HeartbeatProcessor {
         this.interactionManager = deps.l1;
         this.contextBuilder = deps.contextBuilder;
         this.world = deps.world;
+        this.actionExecutor = new ActionExecutor(this.logger, this.toolService, this.interactionManager, this.world);
     }
 
     /**
@@ -159,9 +135,7 @@ export class HeartbeatProcessor {
                 };
                 const result = this.config.nativeToolCalling
                     ? await this.performNativeHeartbeat(turnId, cycleStimulus, onReplySent)
-                    : this.config.streamAction
-                      ? await this.performSingleHeartbeatWithStreaming(turnId, cycleStimulus, onReplySent)
-                      : await this.performSingleHeartbeat(turnId, cycleStimulus, onReplySent);
+                    : await this.performJsonHeartbeat(turnId, cycleStimulus, onReplySent, this.config.streamAction !== false);
 
                 assertReplyTurn();
                 if (result) {
@@ -473,181 +447,144 @@ export class HeartbeatProcessor {
     }
 
     /**
-     * 执行单次心跳的完整逻辑（非流式）
+     * 执行单次 JSON 心跳：默认启用有限流式解析用于观测与早停，所有动作仅在最终完整响应通过校验后执行。
      */
-    private async performSingleHeartbeat(turnId: string, stimulus: AgentStimulus<any>, onReplySent: () => void): Promise<HeartbeatResult | null> {
+    private async performJsonHeartbeat(
+        turnId: string,
+        stimulus: AgentStimulus<any>,
+        onReplySent: () => void,
+        useBoundedStreaming = true,
+    ): Promise<HeartbeatResult | null> {
         const { session } = stimulus;
         const { platform } = session;
         const channelId = conversationChannelId(session)!;
+
         // 步骤 1-4: 准备请求
         const { messages, manualRecallIds, consumedSourceIds } = await this._prepareLlmRequest(stimulus, turnId);
+        const attachedImageIds = this.contextBuilder.getAttachedImageIds?.(messages) ?? [];
 
-        // 步骤 5: 调用LLM
         this.logger.debug("调用主回复模型");
-        assertReplyTurn();
-        const llmRawResponse = await this.modelSwitcher.chat({
-            requestPurpose: "主对话",
-            messages,
-            abortSignal: replyTurnSignal(),
-            validation: this.createJsonValidation(session, this.contextBuilder.getAttachedImageIds?.(messages) ?? []),
-        });
+        let llmRawResponse: GenerateTextResult;
 
+        if (!useBoundedStreaming) {
+            assertReplyTurn();
+            llmRawResponse = await this.modelSwitcher.chat({
+                requestPurpose: "主对话",
+                messages,
+                abortSignal: replyTurnSignal(),
+                validation: this.createJsonValidation(session, attachedImageIds),
+            });
+        } else {
+            const stime = Date.now();
+            interface ConsumerBatch {
+                parser: StreamParser;
+                controller: AbortController;
+                promises: Array<Promise<void>>;
+            }
+            const batches: ConsumerBatch[] = [];
+            let currentBatch: ConsumerBatch;
+
+            const closeBatch = (batch: ConsumerBatch) => {
+                batch.controller.abort();
+                try {
+                    batch.parser.processText("", true);
+                } catch {}
+            };
+            const startConsumers = () => {
+                if (currentBatch) closeBatch(currentBatch);
+                const parser = new StreamParser({
+                    thoughts: { observe: "string", analyze_infer: "string", plan: "string" },
+                    actions: [{ function: "string", params: "any" }],
+                    request_heartbeat: "boolean",
+                });
+                const controller = new AbortController();
+                const id = batches.length + 1;
+                const thoughtsPromise = (async () => {
+                    for await (const _ of parser.stream("thoughts")) {
+                        if (controller.signal.aborted) break;
+                    }
+                })();
+                const actionsPromise = (async () => {
+                    let count = 1;
+                    for await (const action of parser.stream<any>("actions")) {
+                        if (controller.signal.aborted) break;
+                        this.logger.debug(`[流式解析 #${id}] 动作 #${count++}: ${action?.function} (耗时: ${Date.now() - stime}ms)`);
+                    }
+                })();
+                const heartbeatPromise = (async () => {
+                    for await (const chunk of parser.stream<boolean>("request_heartbeat")) {
+                        if (controller.signal.aborted) break;
+                        this.logger.debug(`[流式解析 #${id}] request_heartbeat: ${Boolean(chunk)}`);
+                    }
+                })();
+                currentBatch = { parser, controller, promises: [thoughtsPromise, actionsPromise, heartbeatPromise] };
+                batches.push(currentBatch);
+                currentBatch.promises.forEach((promise) => {
+                    void promise.catch(() => {});
+                });
+            };
+            startConsumers();
+            const finalValidatorParser = new JsonParser<any>();
+            const closeCancelledBatch = () => closeBatch(currentBatch);
+            const turnSignal = replyTurnSignal();
+            turnSignal?.addEventListener("abort", closeCancelledBatch, { once: true });
+            try {
+                assertReplyTurn();
+                llmRawResponse = await this.modelSwitcher.chat({
+                    requestPurpose: "主对话",
+                    messages,
+                    abortSignal: turnSignal,
+                    stream: true,
+                    validation: {
+                        format: "json",
+                        validator: (text, final) => {
+                            if (!final) {
+                                try {
+                                    currentBatch.parser.processText(text, false);
+                                } catch (error) {
+                                    this.logger.debug(`流式解析器错误: ${error.message}`);
+                                }
+                                return { valid: true, earlyExit: false };
+                            }
+                            const { data, error } = finalValidatorParser.parse(text);
+                            const shapeError = jsonPlanError(data) ?? this.jsonActionError(data!, session, attachedImageIds);
+                            if (error || shapeError) {
+                                this.logger.warn("最终JSON解析或结构校验失败，即将触发重试...");
+                                startConsumers();
+                                return { valid: false, earlyExit: false, error: error || shapeError };
+                            }
+                            if (typeof data.thoughts.request_heartbeat === "boolean") {
+                                data.request_heartbeat = data.request_heartbeat ?? data.thoughts.request_heartbeat;
+                            }
+                            try {
+                                currentBatch.parser.processText(text, true);
+                            } catch {}
+                            return { valid: true, earlyExit: true, parsedData: data };
+                        },
+                    },
+                });
+            } finally {
+                turnSignal?.removeEventListener("abort", closeCancelledBatch);
+                batches.forEach(closeBatch);
+                await Promise.allSettled(batches.flatMap((batch) => batch.promises));
+            }
+        }
+
+        // 模型重试和切换结束后，以最终响应为唯一动作来源。
         assertReplyTurn();
         this.contextBuilder.commitMultimodalUsage?.(messages);
         const prompt_tokens = llmRawResponse.usage?.prompt_tokens || `~${estimateTokensByRegex(messages.map((m) => m.content).join())}`;
         const completion_tokens = llmRawResponse.usage?.completion_tokens || `~${estimateTokensByRegex(llmRawResponse.text ?? "")}`;
         this.logger.debug(`Token 用量 · 输入 ${prompt_tokens} · 输出 ${completion_tokens}`);
 
-        // 步骤 6: 解析和验证响应
-        this.logger.debug("解析并校验模型输出");
-        const agentResponseData = this.parseAndValidateResponse(llmRawResponse, conversationCid(session));
-        if (!agentResponseData) {
+        const response = this.parseAndValidateResponse(llmRawResponse, conversationCid(session));
+        if (!response) {
             this.logger.error("模型输出解析或校验失败 · 结束本次模型决策");
             return null;
         }
-
-        recordConversationReport("model.parsed", { turnId, ...agentResponseData });
-        await this.interactionManager.recordThought(turnId, platform, channelId, agentResponseData.thoughts, manualRecallIds, consumedSourceIds);
-
-        // 步骤 7: 执行动作
-        this.logger.debug(`执行 ${agentResponseData.actions.length} 个动作`);
-        const outcome = await this.executeActions(
-            turnId,
-            session,
-            agentResponseData.actions,
-            onReplySent,
-            this.contextBuilder.getAttachedImageIds?.(messages) ?? [],
-        );
-        const { replySent } = outcome;
-
-        if (replySent) this.logger.debug("本次模型决策已发送回复");
-        else this.logger.debug("本次模型决策结束 · 无已确认发送的回复");
-        return {
-            continue: !outcome.stop && (agentResponseData.request_heartbeat || outcome.retryRead),
-            replySent,
-            failed: outcome.failed,
-            silence: outcome.silence,
-        };
-    }
-
-    /**
-     * 执行单次心跳的完整逻辑（流式，支持重试批次切换）
-     */
-    private async performSingleHeartbeatWithStreaming(turnId: string, stimulus: AgentStimulus<any>, onReplySent: () => void): Promise<HeartbeatResult | null> {
-        const { session } = stimulus;
-        const { platform } = session;
-        const channelId = conversationChannelId(session)!;
-
-        // 步骤 1-4: 准备请求
-        const { messages, manualRecallIds, consumedSourceIds } = await this._prepareLlmRequest(stimulus, turnId);
-
-        this.logger.debug("调用主回复模型");
-        const stime = Date.now();
-
-        interface ConsumerBatch {
-            parser: StreamParser;
-            controller: AbortController;
-            promises: Array<Promise<void>>;
-        }
-        const batches: ConsumerBatch[] = [];
-        let currentBatch: ConsumerBatch;
-
-        const closeBatch = (batch: ConsumerBatch) => {
-            batch.controller.abort();
-            try {
-                batch.parser.processText("", true);
-            } catch {}
-        };
-        const startConsumers = () => {
-            if (currentBatch) closeBatch(currentBatch);
-            const parser = new StreamParser({
-                thoughts: { observe: "string", analyze_infer: "string", plan: "string" },
-                actions: [{ function: "string", params: "any" }],
-                request_heartbeat: "boolean",
-            });
-            const controller = new AbortController();
-            const id = batches.length + 1;
-            const thoughtsPromise = (async () => {
-                for await (const _ of parser.stream("thoughts")) {
-                    if (controller.signal.aborted) break;
-                }
-            })();
-            const actionsPromise = (async () => {
-                let count = 1;
-                for await (const action of parser.stream<any>("actions")) {
-                    if (controller.signal.aborted) break;
-                    // 解析期间只展示动作，最终响应通过校验后才执行。
-                    this.logger.debug(`[流式解析 #${id}] 动作 #${count++}: ${action?.function} (耗时: ${Date.now() - stime}ms)`);
-                }
-            })();
-            const heartbeatPromise = (async () => {
-                for await (const chunk of parser.stream<boolean>("request_heartbeat")) {
-                    if (controller.signal.aborted) break;
-                    this.logger.debug(`[流式解析 #${id}] request_heartbeat: ${Boolean(chunk)}`);
-                }
-            })();
-            currentBatch = { parser, controller, promises: [thoughtsPromise, actionsPromise, heartbeatPromise] };
-            batches.push(currentBatch);
-            currentBatch.promises.forEach((promise) => {
-                void promise.catch(() => {});
-            });
-        };
-        startConsumers();
-        const finalValidatorParser = new JsonParser<any>();
-        const closeCancelledBatch = () => closeBatch(currentBatch);
-        const turnSignal = replyTurnSignal();
-        turnSignal?.addEventListener("abort", closeCancelledBatch, { once: true });
-        let llmRawResponse: GenerateTextResult;
-        try {
-            assertReplyTurn();
-            llmRawResponse = await this.modelSwitcher.chat({
-                requestPurpose: "主对话",
-                messages,
-                abortSignal: turnSignal,
-                stream: true,
-                validation: {
-                    format: "json",
-                    validator: (text, final) => {
-                        if (!final) {
-                            try {
-                                currentBatch.parser.processText(text, false);
-                            } catch (error) {
-                                this.logger.debug(`流式解析器错误: ${error.message}`);
-                            }
-                            return { valid: true, earlyExit: false };
-                        }
-                        const { data, error } = finalValidatorParser.parse(text);
-                        const shapeError =
-                            jsonPlanError(data) ?? this.jsonActionError(data!, session, this.contextBuilder.getAttachedImageIds?.(messages) ?? []);
-                        if (error || shapeError) {
-                            this.logger.warn("最终JSON解析或结构校验失败，即将触发重试...");
-                            startConsumers();
-                            return { valid: false, earlyExit: false, error: error || shapeError };
-                        }
-                        if (typeof data.thoughts.request_heartbeat === "boolean") {
-                            data.request_heartbeat = data.request_heartbeat ?? data.thoughts.request_heartbeat;
-                        }
-                        try {
-                            currentBatch.parser.processText(text, true);
-                        } catch {}
-                        return { valid: true, earlyExit: true, parsedData: data };
-                    },
-                },
-            });
-        } finally {
-            turnSignal?.removeEventListener("abort", closeCancelledBatch);
-            batches.forEach(closeBatch);
-            await Promise.allSettled(batches.flatMap((batch) => batch.promises));
-        }
-
-        // 模型重试和切换结束后，以最终响应为唯一动作来源。
-        assertReplyTurn();
-        this.contextBuilder.commitMultimodalUsage?.(messages);
-        const response = this.parseAndValidateResponse(llmRawResponse, conversationCid(session));
-        if (!response) return null;
         recordConversationReport("model.parsed", { turnId, ...response });
         await this.interactionManager.recordThought(turnId, platform, channelId, response.thoughts, manualRecallIds, consumedSourceIds);
-        const outcome = await this.executeActions(turnId, session, response.actions, onReplySent, this.contextBuilder.getAttachedImageIds?.(messages) ?? []);
+        const outcome = await this.executeActions(turnId, session, response.actions, onReplySent, attachedImageIds);
         const { replySent } = outcome;
         if (replySent) this.logger.debug("本次模型决策已发送回复");
         else this.logger.debug("本次模型决策结束 · 无已确认发送的回复");
@@ -768,6 +705,7 @@ export class HeartbeatProcessor {
                 nativeToolCallingFallback: {
                     messages: fallbackMessages ?? messages,
                     abortSignal: replyTurnSignal(),
+                    stream: this.config.streamAction !== false,
                     validation: this.createJsonValidation(session, this.contextBuilder.getAttachedImageIds?.(messages) ?? []),
                 },
                 tools,
@@ -998,89 +936,36 @@ export class HeartbeatProcessor {
         return { continue: !actions.some((action) => action.function === "send_message"), replySent };
     }
 
-    private async invokeAction(
+    private getActionExecutor(): ActionExecutor {
+        return (this.actionExecutor ??= new ActionExecutor(this.logger, this.toolService, this.interactionManager, this.world));
+    }
+
+    private invokeAction(
         turnId: string,
         action: { function: string; params: Record<string, unknown> },
         session: Session,
         attachedImageIds: readonly string[] = [],
         actionId?: string,
     ) {
-        recordConversationReport("tool_call", { turnId, actionId, ...action });
-        const result = await this.toolService.invoke(action.function, action.params, session, { requestId: turnId, actionId, attachedImageIds });
-        recordConversationReport("tool_result", { turnId, actionId, function: action.function, result });
-        return result;
+        return this.getActionExecutor().invokeAction(turnId, action, session, attachedImageIds, actionId);
     }
 
     private isReadOnlyAction(name: string, session: Session, params: Record<string, unknown>) {
-        const tool = this.toolService.getTool?.(name, session);
-        return isReadOnlyTool(tool, params);
+        return this.getActionExecutor().isReadOnlyAction(name, session, params);
     }
 
-    private async recordToolObservation(actionId: string, session: Session, observation: any) {
-        const write = () => this.interactionManager.recordObservation(actionId, session.platform, conversationChannelId(session)!, observation);
-        const generation = observation.result?.historyGeneration;
-        if (!Number.isSafeInteger(generation)) return write();
-        const world = this.world;
-        if (
-            !world?.l2_manager ||
-            !(await world.l2_manager.writeMemory({ platform: session.platform, channelId: conversationChannelId(session)! }, generation, write))
-        ) {
-            throw new Error("召回后历史已清除，请重新召回");
-        }
+    private recordToolObservation(actionId: string, session: Session, observation: any) {
+        return this.getActionExecutor().recordToolObservation(actionId, session, observation);
     }
 
-    private async executeActions(
+    private executeActions(
         turnId: string,
         session: Session,
         actions: AgentResponse["actions"],
         onReplySent: () => void,
         attachedImageIds: readonly string[] = [],
-    ): Promise<{ replySent: boolean; retryRead: boolean; stop: boolean; failed?: boolean; silence?: ReplySilence }> {
-        if (actions.length === 0) {
-            this.logger.debug("无动作需要执行");
-            return { replySent: false, retryRead: false, stop: false };
-        }
-
-        const { platform } = session;
-        const channelId = conversationChannelId(session)!;
-        let replySent = false;
-        let sideEffectAttempted = false;
-
-        for await (const action of actions) {
-            if (!action.function) continue; // FIXME: params is nullable
-            assertReplyTurn();
-            const actionId = await this.interactionManager.recordAction(turnId, platform, channelId, action);
-            assertReplyTurn();
-            const readOnly = this.isReadOnlyAction(action.function, session, action.params);
-            if (!readOnly) sideEffectAttempted = true;
-            const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
-            assertReplyTurn();
-            if (
-                action.function === "send_message" &&
-                result.metadata?.intentionalSilence !== true &&
-                (result.status === "success" || result.metadata?.delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()))
-            ) {
-                replySent = true;
-                onReplySent();
-            }
-            await this.recordToolObservation(actionId, session, {
-                turnId,
-                function: action.function,
-                status: result.status,
-                result: result.result,
-                error: result.error,
-                metadata: result.metadata,
-            });
-            if (action.function === "send_message" && result.status === "success" && result.metadata?.intentionalSilence === true)
-                return { replySent, retryRead: false, stop: true, silence: "empty_send" };
-            if (result.status !== "success") {
-                this.logger.warn(
-                    `工具失败 | 工具: ${action.function} | 类型: ${result.error?.code ?? result.error?.name ?? "ToolError"} | ${result.error?.message ?? "未知错误"}`,
-                );
-                return { replySent, retryRead: readOnly && !sideEffectAttempted, stop: !readOnly || sideEffectAttempted, failed: true };
-            }
-        }
-        return { replySent, retryRead: false, stop: false };
+    ) {
+        return this.getActionExecutor().executeActions(turnId, session, actions, onReplySent, attachedImageIds);
     }
 }
 

@@ -16,6 +16,7 @@
   "type": "module",
   "scripts": {
     "build": "yakumo build && node scripts/finalize-core-entry.js",
+    "check:arch": "node scripts/check-architecture.mjs",
     "clean": "yakumo clean",
     "collect-packages": "node scripts/collect-packages.js",
     "format": "oxfmt .",

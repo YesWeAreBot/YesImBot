@@ -2,8 +2,8 @@ import { createHash } from "node:crypto";
 
 import { Context, Logger, Session } from "koishi";
 
-import { SystemBaseTemplate } from "../agent/config";
 import { Config } from "../config";
+import { SystemBaseTemplate } from "../contracts/prompt-templates";
 import type { LoggerService } from "../logger";
 import { YesImBotService } from "../shared/service";
 import { formatDate, isEmpty } from "../shared/utils";

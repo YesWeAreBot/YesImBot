@@ -26,6 +26,8 @@ interface RequestGroup {
     sealed: boolean;
     settled: boolean;
     invalid: boolean;
+    protectContinuation: boolean;
+    pendingContinuation: boolean;
 }
 interface Task {
     owner: string;
@@ -79,6 +81,7 @@ export class BackgroundTaskRegistry {
         execute: (signal: AbortSignal, report: (progress: string) => void) => Promise<unknown>,
         valid?: () => boolean,
         toolTimeoutMs?: number,
+        protectContinuation = false,
     ): TaskSnapshot {
         if (this.disposed) throw new Error("Background task registry is disposed");
         this.refresh();
@@ -89,10 +92,21 @@ export class BackgroundTaskRegistry {
         // Pruning the last task may also have removed this request's group.
         group = this.groups.get(owner)?.get(requestId);
         if (!group) {
-            group = { owner, requestId, tasks: new Set(), sealed: false, settled: false, invalid: false };
+            group = {
+                owner,
+                requestId,
+                tasks: new Set(),
+                sealed: false,
+                settled: false,
+                invalid: false,
+                protectContinuation,
+                pendingContinuation: false,
+            };
             let requests = this.groups.get(owner);
             if (!requests) this.groups.set(owner, (requests = new Map()));
             requests.set(requestId, group);
+        } else if (protectContinuation) {
+            group.protectContinuation = true;
         }
         const now = Date.now();
         const task: Task = {
@@ -159,6 +173,11 @@ export class BackgroundTaskRegistry {
         if (!group) return;
         group.sealed = true;
         this.settleGroup(group);
+    }
+    releaseContinuation(owner: string, requestId: string): void {
+        const group = this.groups.get(owner)?.get(requestId);
+        if (!group) return;
+        group.pendingContinuation = false;
     }
     query(owner: string, id: string): TaskSnapshot {
         return this.snapshot(this.owned(owner, id));
@@ -245,6 +264,7 @@ export class BackgroundTaskRegistry {
         if (task.hidden) return;
         task.hidden = true;
         task.group.invalid = true;
+        task.group.pendingContinuation = false;
         this.requestCancellation(task, reason, "cancelled");
         if (terminal(task)) this.remove(task);
     }
@@ -279,6 +299,7 @@ export class BackgroundTaskRegistry {
         if (tasks.some((task) => !terminal(task))) return;
         group.settled = true;
         if (this.options.settlement !== "request" || group.invalid || !tasks.length) return;
+        if (group.protectContinuation) group.pendingContinuation = true;
         const states = tasks.map((task) => task.snapshot.state);
         const outcome = states.includes("failed") ? "failed" : states.includes("cancelled") ? "cancelled" : "succeeded";
         this.emit({ owner: group.owner, requestId: group.requestId, taskIds: [...group.tasks], outcome });
@@ -294,7 +315,7 @@ export class BackgroundTaskRegistry {
     private makeRoom(): void {
         while (this.tasks.size >= this.options.maxRetained) {
             const removable = [...this.tasks.values()].find(
-                (task) => terminal(task) && (this.options.settlement === "task" || task.group.settled || task.hidden),
+                (task) => terminal(task) && (task.hidden || (!task.group.pendingContinuation && (this.options.settlement === "task" || task.group.settled))),
             );
             if (!removable) throw new Error("Background task retained history limit reached");
             this.remove(removable);

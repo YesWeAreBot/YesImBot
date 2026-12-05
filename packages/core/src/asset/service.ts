@@ -14,9 +14,11 @@ import { TableName } from "../shared/constants";
 import { AppError, ErrorDefinitions } from "../shared/errors";
 import { YesImBotService } from "../shared/service";
 import { formatSize, getMimeType, truncate } from "../shared/utils";
+import { conversationChannelId } from "../shared/utils/conversation-scope";
 import { downloadPublicMedia, readMediaStream, safeMediaFilename } from "./download";
 import { LocalStorageDriver } from "./drivers/local";
 import { assertImageBudget } from "./image-budget";
+import { ImageProcessor } from "./image-processor";
 import { AssetData, AssetInfo, AssetMetadata, AssetSession, FileResponse, ReadAssetOptions, StorageDriver } from "./types";
 
 const ELEMENT_TO_PROCESS = ["img", "image", "audio", "video", "file", "mface"];
@@ -32,7 +34,15 @@ interface AssetTransformOptions {
 
 function assetScope(session?: AssetSession): string | undefined {
     if (!session?.bot?.selfId || !session.channelId) return;
-    return JSON.stringify([session.platform, session.bot.selfId, session.isDirect ? "private" : "channel", session.channelId]);
+    const channelId = conversationChannelId(session);
+    if (!channelId) return;
+    return JSON.stringify([
+        session.platform,
+        session.bot.selfId,
+        session.isDirect ? "private" : "channel",
+        session.isDirect ? "" : (session.guildId ?? ""),
+        channelId,
+    ]);
 }
 
 type PreparedAsset = { id: string; persisted: Promise<string> };
@@ -77,7 +87,6 @@ export class AssetService extends YesImBotService<Config> {
     // Older cache entries may contain original or corrupt data marked as JPEG.
     private static readonly PROCESSED_IMAGE_CACHE_SUFFIX = ".p.v2.jpeg";
     private static readonly LEGACY_IMAGE_CACHE_SUFFIX = ".p.jpeg";
-    private static readonly MAX_COMPRESSION_ATTEMPTS = 5; // 压缩图片时的最大尝试次数
 
     private logger: Logger;
     private storage!: StorageDriver;
@@ -85,14 +94,17 @@ export class AssetService extends YesImBotService<Config> {
 
     private assetEndpoint: string;
     private readonly publicSigningKey = randomBytes(32);
+    private readonly endpointInstanceId = randomBytes(8).toString("hex");
     private readonly maxFileSizeBytes: number;
     private pendingAssets?: Map<string, PendingAsset>;
+    private readonly imageProcessor: ImageProcessor;
 
     constructor(ctx: Context, config: Config, logging: LoggerService) {
         super(ctx, config);
         this.maxFileSizeBytes = config.maxFileSize * 1024 * 1024;
         this.logger = logging.getLogger("[资源服务]");
         this.assetEndpoint = this.config.assetEndpoint ?? "";
+        this.imageProcessor = new ImageProcessor(this.config.image, this.logger);
     }
 
     public async start() {
@@ -386,7 +398,7 @@ export class AssetService extends YesImBotService<Config> {
 
     private signAsset(id: string, expires: number): Buffer {
         return createHmac("sha256", this.publicSigningKey)
-            .update(JSON.stringify([id, expires]))
+            .update(JSON.stringify([this.endpointInstanceId, id, expires]))
             .digest();
     }
 
@@ -401,7 +413,7 @@ export class AssetService extends YesImBotService<Config> {
 
         const endpoint = this.assetEndpoint.endsWith("/") ? this.assetEndpoint : `${this.assetEndpoint}/`;
         const expires = Date.now() + 5 * 60 * 1000;
-        return `${endpoint}${encodeURIComponent(id)}?expires=${expires}&signature=${this.signAsset(id, expires).toString("hex")}`;
+        return `${endpoint}${encodeURIComponent(id)}?expires=${expires}&instance=${this.endpointInstanceId}&signature=${this.signAsset(id, expires).toString("hex")}`;
     }
 
     /**
@@ -636,180 +648,7 @@ export class AssetService extends YesImBotService<Config> {
     }
 
     private async _processImage(buffer: Buffer, mime: string): Promise<Buffer> {
-        assertImageBudget(buffer, mime);
-        if (mime === "image/gif") {
-            try {
-                const gif = await GifUtil.read(buffer);
-                if (this.config.image.gifProcessingStrategy === "stitch") return await this._processGifStitch(gif);
-                if (this.config.image.gifProcessingStrategy === "firstFrame") return await this._processGifFirstFrame(gif);
-                // Legacy configurations may explicitly retain the original GIF.
-                return buffer;
-            } catch {
-                this.logger.debug("GIF 处理失败，尝试静态图片解码");
-            }
-        }
-        return this._compressAndResizeImage(buffer);
-    }
-
-    private async _compressAndResizeImage(buffer: Buffer): Promise<Buffer> {
-        const jimpInstance = await Jimp.read(buffer);
-        const { targetSize } = this.config.image;
-
-        // 调整尺寸
-        if (jimpInstance.width > targetSize || jimpInstance.height > targetSize) {
-            // 保持宽高比缩放
-            const ratio = Math.min(targetSize / jimpInstance.width, targetSize / jimpInstance.height);
-            const newWidth = Math.round(jimpInstance.width * ratio);
-            const newHeight = Math.round(jimpInstance.height * ratio);
-            jimpInstance.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 动态调整质量进行压缩
-        const maxSizeBytes = this.config.image.maxSizeMB * 1024 * 1024;
-        let quality = 90;
-        let compressedBuffer: Buffer = buffer;
-
-        for (let i = 0; i < AssetService.MAX_COMPRESSION_ATTEMPTS; i++) {
-            compressedBuffer = await jimpInstance.getBuffer("image/jpeg", { quality });
-            if (compressedBuffer.length <= maxSizeBytes) {
-                this.logger.debug(`图片压缩成功，质量: ${quality}, 大小: ${formatSize(compressedBuffer.length)}`);
-                return compressedBuffer;
-            }
-            quality -= 10;
-            this.logger.debug(`压缩后大小为 ${formatSize(compressedBuffer.length)}，超出限制，降低质量至 ${quality} 重试...`);
-        }
-
-        this.logger.warn(`无法将图片压缩到 ${this.config.image.maxSizeMB}MB 以下，将使用最后一次压缩结果`);
-        return compressedBuffer;
-    }
-
-    /**
-     * 处理GIF第一帧提取
-     * @param gif - gifwrap读取的GIF对象
-     * @returns 处理后的图片buffer
-     */
-    private async _processGifFirstFrame(gif: any): Promise<Buffer> {
-        const firstFrame = gif.frames[0];
-        const { targetSize } = this.config.image;
-
-        // 创建新的Jimp实例从第一帧数据
-        const jimpFrame = new Jimp({
-            width: firstFrame.bitmap.width,
-            height: firstFrame.bitmap.height,
-            color: 0x00000000,
-        });
-
-        // 复制像素数据
-        jimpFrame.bitmap.data = Buffer.from(firstFrame.bitmap.data);
-
-        // 调整尺寸
-        if (jimpFrame.width > targetSize || jimpFrame.height > targetSize) {
-            const ratio = Math.min(targetSize / jimpFrame.width, targetSize / jimpFrame.height);
-            const newWidth = Math.round(jimpFrame.width * ratio);
-            const newHeight = Math.round(jimpFrame.height * ratio);
-            jimpFrame.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 压缩并返回JPEG格式
-        return jimpFrame.getBuffer("image/jpeg", { quality: 85 });
-    }
-
-    /**
-     * 处理GIF动图，提取关键帧并拼接成静态图
-     */
-    private async _processGifStitch(gif: Awaited<ReturnType<typeof GifUtil.read>>): Promise<Buffer> {
-        const { gifFramesToExtract, targetSize } = this.config.image;
-        const totalFrames = gif.frames.length;
-
-        if (totalFrames <= 1) {
-            return this._processGifFirstFrame(gif);
-        }
-
-        // 限制最大帧数，防止内存溢出
-        const maxFrames = Math.min(gifFramesToExtract, totalFrames, 9); // 最多9帧
-        const frameIndices = Array.from({ length: maxFrames }, (_, i) => Math.floor(i * (totalFrames / maxFrames)));
-
-        // 预设缩略图尺寸
-        const thumbSize = Math.min(320, targetSize);
-
-        // 创建帧缩略图
-        const frames = [];
-        for (const index of frameIndices) {
-            const frame = gif.frames[index];
-
-            // 计算缩放比例
-            const ratio = Math.min(
-                thumbSize / frame.bitmap.width,
-                thumbSize / frame.bitmap.height,
-                1.0, // 不放大
-            );
-
-            const newWidth = Math.round(frame.bitmap.width * ratio);
-            const newHeight = Math.round(frame.bitmap.height * ratio);
-
-            // 创建缩略图
-            const thumb = new Jimp({
-                width: newWidth,
-                height: newHeight,
-                color: 0x00000000,
-            });
-
-            // 如果尺寸变化，先缩放原始帧
-            if (ratio < 1) {
-                const tempJimp = new Jimp({
-                    width: frame.bitmap.width,
-                    height: frame.bitmap.height,
-                    color: 0x00000000,
-                });
-                tempJimp.bitmap.data = Buffer.from(frame.bitmap.data);
-                tempJimp.resize({ w: newWidth, h: newHeight });
-                thumb.bitmap.data = Buffer.from(tempJimp.bitmap.data);
-            } else {
-                thumb.bitmap.data = Buffer.from(frame.bitmap.data);
-            }
-
-            frames.push(thumb);
-        }
-
-        // 计算拼接布局
-        const cols = Math.ceil(Math.sqrt(frames.length));
-        const rows = Math.ceil(frames.length / cols);
-
-        // 计算画布尺寸
-        const frameWidth = frames[0].width;
-        const frameHeight = frames[0].height;
-        const finalWidth = cols * frameWidth;
-        const finalHeight = rows * frameHeight;
-
-        // 创建拼接画布
-        const canvas = new Jimp({
-            width: finalWidth,
-            height: finalHeight,
-            color: 0xffffffff, // 白色背景
-        });
-
-        // 将帧拼接到画布上
-        for (let i = 0; i < frames.length; i++) {
-            const frame = frames[i];
-            const row = Math.floor(i / cols);
-            const col = i % cols;
-            const x = col * frameWidth;
-            const y = row * frameHeight;
-
-            canvas.composite(frame, x, y);
-        }
-
-        // 如果整体尺寸过大，进行最终缩放
-        const maxTotalSize = targetSize;
-        if (canvas.width > maxTotalSize || canvas.height > maxTotalSize) {
-            const ratio = Math.min(maxTotalSize / canvas.width, maxTotalSize / canvas.height);
-            const newWidth = Math.round(canvas.width * ratio);
-            const newHeight = Math.round(canvas.height * ratio);
-            canvas.resize({ w: newWidth, h: newHeight });
-        }
-
-        // 压缩并返回JPEG格式
-        return canvas.getBuffer("image/jpeg", { quality: 80 });
+        return this.imageProcessor.process(buffer, mime);
     }
 
     private async _getAssetWithUpdate(id: string): Promise<AssetData | null> {
@@ -827,7 +666,11 @@ export class AssetService extends YesImBotService<Config> {
         const routePath = this.assetEndpoint.startsWith("/") ? this.assetEndpoint : new URL(this.assetEndpoint).pathname;
         const finalRoute = `${routePath.replace(/\/$/, "")}/:id`; // 确保路径格式正确
 
-        this.ctx.server.get(finalRoute, async (ctx) => {
+        this.ctx.server.get(finalRoute, async (ctx, next) => {
+            const instance = ctx.query.instance;
+            if (typeof instance === "string" && instance && instance !== this.endpointInstanceId) {
+                return next();
+            }
             const { id } = ctx.params;
             ctx.set("Cache-Control", "private, no-store");
             ctx.set("X-Content-Type-Options", "nosniff");

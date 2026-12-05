@@ -14,7 +14,6 @@ import { YesImBotService } from "../shared/service";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
 import { HISTORY_CHANNELS, MESSAGE_KEY_MIGRATION, registerChannelModel, sessionChannelType } from "./channel-metadata";
 import { HistoryCommandManager } from "./commands";
-import { ContextBuilder } from "./context-builder";
 import { ConversationStateManager, pruneConversationStates, registerConversationStateModel, type ConversationStateInput } from "./conversation-state";
 import { EventListenerManager } from "./event-listener";
 import { historyCoordinator, withHistoryBarrier } from "./history-coordinator";
@@ -28,6 +27,7 @@ import { OneBotHistoryBackfill } from "./onebot-history";
 import { recallRawPage, type RawRecallOptions } from "./raw-recall";
 import { recallStoredMemories, type StoredRecallOptions } from "./recall";
 import { AgentStimulus, BotMuteStateData, DiaryEntryData, MemberData, MemoryChunkData, MessageData, SystemEventData, WorldState } from "./types";
+import { ContextBuilder } from "./world-context-builder";
 
 declare module "koishi" {
     interface Events {
@@ -473,7 +473,7 @@ export class WorldStateService extends YesImBotService<Config> {
     }
 
     private async initializeMuteStatus(): Promise<void> {
-        this.logger.info("正在初始化机器人禁言状态...");
+        this.logger.debug("正在初始化机器人禁言状态...");
         const states = await this.ctx.database.get(TableName.BotMuteState, {});
         const persisted = new Set(states.map((state) => state.id));
         for (const state of states) {
@@ -514,7 +514,7 @@ export class WorldStateService extends YesImBotService<Config> {
             this.persistMuteStates([...migrated.values()]);
             await this.muteWrites;
         }
-        this.logger.info("机器人禁言状态初始化完成");
+        this.logger.debug("机器人禁言状态初始化完成");
     }
 
     /** Minato SQLite does not detect primary-key-only changes. Adding then retiring

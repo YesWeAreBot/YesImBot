@@ -1,7 +1,7 @@
 import { Bot, Context, h, Logger, Schema, Session, sleep, Universal } from "koishi";
 
-import { assertReplyDestination, assertReplyTurn, guardReplyBot, replyTurnSignal, sendMessageWithReceipts } from "../../../agent/reply-turn";
 import { AssetService, isImageDataUrl } from "../../../asset";
+import { assertReplyDestination, assertReplyTurn, guardReplyBot, replyTurnSignal, sendMessageWithReceipts } from "../../../contracts/reply-turn";
 import { Extension, Tool, withInnerThoughts } from "../../../extension/decorators";
 import { Failed, Success } from "../../../extension/helpers";
 import { Infer } from "../../../extension/types";

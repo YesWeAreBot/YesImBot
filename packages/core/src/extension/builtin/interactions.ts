@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { Context, h, Logger, Schema } from "koishi";
 import { CQCode } from "koishi-plugin-adapter-onebot";
 
+import { assertReplyTurn } from "../../contracts/reply-turn";
 import { Extension, Tool, withInnerThoughts } from "../../extension/decorators";
 import { Failed, Success } from "../../extension/helpers";
 import { Infer } from "../../extension/types";
-import { assertReplyTurn, formatDate, isEmpty } from "../../shared";
+import { formatDate, isEmpty } from "../../shared";
 import { conversationChannelId } from "../../shared/utils/conversation-scope";
 import { oneBotFaceElement, recoverNativeFaces } from "../../world/onebot-faces";
 import { ForwardLayerCache, forwardMessageList } from "../forward-layer";

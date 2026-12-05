@@ -1,6 +1,6 @@
 import { Context, Schema, Session } from "koishi";
 
-import { assertReplyTurn } from "../../agent/reply-turn";
+import { assertReplyTurn } from "../../contracts/reply-turn";
 
 export interface GroupPolicy {
     platform: string;

@@ -3,7 +3,7 @@ import type { GenerateTextResult } from "@xsai/generate-text";
 import type { ChatOptions, CompletionStep, CompletionToolCall, CompletionToolResult, Message } from "@xsai/shared-chat";
 import { Context } from "koishi";
 
-import { budgetContext } from "../agent/context-budget";
+import { budgetContext } from "../contracts/context-budget";
 import { chat as requestChat, generateText, streamText } from "../dependencies/xsai";
 import type { LoggerService } from "../logger";
 import { AppError, ErrorDefinitions } from "../shared/errors";
@@ -259,6 +259,12 @@ export class ChatModel extends BaseModel implements IChatModel {
             result = { ...step, messages: [message], steps: [step] } as GenerateTextResult;
         } else {
             result = await generateText(chatOptions);
+            if (result.finishReason === "length" || result.finishReason === "content_filter") {
+                throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
+                    args: [`模型响应异常结束：${result.finishReason}`],
+                    context: { finishReason: result.finishReason },
+                });
+            }
         }
         if (isEmpty(result.text) && !result.toolCalls?.length) {
             throw new AppError(ErrorDefinitions.LLM.OUTPUT_EMPTY_CONTENT, {
@@ -544,6 +550,13 @@ export class ChatModel extends BaseModel implements IChatModel {
                     context: { rawResponse: finalText, details: errorMsg },
                 });
             }
+        }
+
+        if (finalFinishReason === "length") {
+            throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
+                args: [`模型响应异常结束：${finalFinishReason}`],
+                context: { finishReason: finalFinishReason },
+            });
         }
 
         return {

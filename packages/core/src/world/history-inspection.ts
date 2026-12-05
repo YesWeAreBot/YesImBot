@@ -1,6 +1,6 @@
 import { Argv, Context, h } from "koishi";
 
-import type { ContextBudgetReport } from "../agent/context-budget";
+import type { ContextBudgetReport } from "../contracts/context-budget";
 import type { MemoryService } from "../memory/service";
 import { getContextSnapshots } from "../model/context-snapshot";
 import type { ModelService } from "../model/service";

@@ -71,7 +71,6 @@ describe("purpose-based configuration layout", () => {
         expect(groupFor("vision", "enableVision").fold).toBe(false);
         expect(groupFor("vision", "multiModalSystemTemplate").fold).toBe(false);
         expect(groupFor("tools", "nativeToolCalling").fold).toBe(false);
-        expect(groupFor("tools", "streamAction").fold).toBe(false);
         expect(groupFor("reply", "typesafe").fold).toBe(true);
         expect(groupFor("memory", "l2_memory").fold).toBe(true);
         expect(groupFor("memory", "onebotHistory").id).toBe("l1");

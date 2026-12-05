@@ -4,7 +4,7 @@ import path from "path";
 import { Context, h, Logger } from "koishi";
 import { v4 as uuidv4 } from "uuid";
 
-import { assertReplyTurn } from "../agent/reply-turn";
+import { assertReplyTurn } from "../contracts/reply-turn";
 import type { LoggerService } from "../logger";
 import { getInstanceDirectory } from "../shared";
 import { TableName } from "../shared/constants";

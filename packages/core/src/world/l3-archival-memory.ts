@@ -172,7 +172,7 @@ export class ArchivalMemoryManager {
                 });
         }, delay);
 
-        this.logger.info(`下一次日记生成任务将在 ${nextRun.toLocaleString()} 执行`);
+        this.logger.debug(`下一次日记生成任务 · ${nextRun.toLocaleString()}`);
     }
 
     public async generateDiariesForAllChannels(date = new Date(), incremental = false) {

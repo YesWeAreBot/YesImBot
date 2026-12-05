@@ -2,6 +2,7 @@ import { Context, Logger, Session, Random } from "koishi";
 
 import { AssetService } from "../asset";
 import { Config } from "../config";
+import { awaitReplyTurn, guardReplySession, withReplyTurn } from "../contracts/reply-turn";
 import { ToolService } from "../extension";
 import type { LoggerService } from "../logger";
 import { withConversationLog } from "../logger/conversation";
@@ -9,7 +10,7 @@ import { recordConversationReport, withConversationReport } from "../logger/conv
 import { MemoryService } from "../memory";
 import { ChatModelSwitcher, ModelService, TaskType } from "../model";
 import { loadTemplate, PromptService } from "../prompt";
-import { awaitReplyTurn, getInstanceDirectory, guardReplySession, withReplyTurn } from "../shared";
+import { getInstanceDirectory } from "../shared";
 import { AppError, handleError } from "../shared/errors";
 import { ErrorDefinitions } from "../shared/errors/definitions";
 import { YesImBotService } from "../shared/service";
@@ -17,6 +18,7 @@ import { conversationChannelId, conversationCid } from "../shared/utils/conversa
 import { AgentStimulus, WorldStateService } from "../world";
 import { sessionChannelType } from "../world/channel-metadata";
 import { registerHistoryResetParticipant, type HistoryResetScope } from "../world/history-reset";
+import { ChannelRuntimeStore } from "./channel-runtime-store";
 import { PromptContextBuilder } from "./context-builder";
 import { matchContinuation, sameContinuation, type ContinuationMatch } from "./continuation";
 import { registerDecisionCommands } from "./decision-commands";
@@ -64,21 +66,22 @@ export class AgentCore extends YesImBotService<Config> {
     private contextBuilder: PromptContextBuilder;
     private processor: HeartbeatProcessor;
     private topics?: TopicManager;
-    private topicScores = new Map<string, Set<string>>();
+    private readonly runtime = new ChannelRuntimeStore();
+    private topicScores = this.runtime.topicScores;
 
-    private activeTurns = new Map<string, AbortController>();
-    private readonly activeTurnSettlements = new Map<string, Promise<void>>();
+    private activeTurns = this.runtime.activeTurns;
+    private readonly activeTurnSettlements = this.runtime.activeTurnSettlements;
     private replyControl: ReplyControl;
     private modelSwitcher: ChatModelSwitcher;
-    private readonly pendingAssessments = new Map<string, { controller: AbortController; stimulus: AgentStimulus<any>; token: number }>();
+    private readonly pendingAssessments = this.runtime.pendingAssessments;
     private stopped = false;
     private stimulusReady = false;
-    private startupStimuli: Array<{ stimulus: AgentStimulus<any>; ownerId?: string; generation?: number }> = [];
-    private readonly historyTargets = new Map<string, { platform: string; channelId: string; channelType?: "private" | "guild" }>();
-    private readonly resetStimuli = new Map<string, { stimulus: AgentStimulus<any>; ownerId?: string; generation?: number }>();
-    private readonly resettingHistory = new Set<HistoryResetScope>();
-    private continuationReads = new Map<string, Promise<void>>();
-    private continuationEpochs = new Map<string, object>();
+    private startupStimuli = this.runtime.startupStimuli;
+    private readonly historyTargets = this.runtime.historyTargets;
+    private readonly resetStimuli = this.runtime.resetStimuli;
+    private readonly resettingHistory = this.runtime.resettingHistory;
+    private continuationReads = this.runtime.continuationReads;
+    private continuationEpochs = this.runtime.continuationEpochs;
     private decisionJournal?: DecisionJournal;
     private readonly decisions = new DecisionRecords(1000, Date.now, (record) => {
         this.initializeDecisionJournal();
@@ -93,7 +96,7 @@ export class AgentCore extends YesImBotService<Config> {
             (message) => this.logger.warn(message),
         );
     }
-    private readonly activeDecisionIds = new Map<string, string>();
+    private readonly activeDecisionIds = this.runtime.activeDecisionIds;
 
     private recordDecision(stimulus: AgentStimulus<any>, update: Partial<DecisionRecord>): void {
         const decisionId = (stimulus as TracedStimulus).decisionId;

@@ -108,18 +108,8 @@ export interface ToolDefinition<TParams = any> {
 /**
  * 标准化的工具错误接口
  */
-export interface ToolError {
-    /** 错误的类型或名称 (例如: 'ValidationError', 'APIFailure', 'RuntimeError') */
-    name: string;
-    /** 人类可读的错误信息 */
-    message: string;
-    /** 错误是否可重试 */
-    retryable?: boolean;
-    code?: string;
-    errorId?: string;
-    category?: ErrorCategory;
-    suggestion?: string;
-}
+import type { ToolError } from "../contracts/diagnostics";
+export type { ToolError } from "../contracts/diagnostics";
 
 /**
  * 标准化的工具调用结果
