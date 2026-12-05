@@ -31,7 +31,6 @@ jobs:
     name: Full workspace advisory report (non-blocking)
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -39,4 +38,6 @@ jobs:
           node-version: 24
       - run: corepack enable
       - run: yarn install --immutable --mode=skip-build
-      - run: yarn npm audit --all --recursive --severity high
+      - name: Run full workspace advisory report
+        continue-on-error: true
+        run: yarn npm audit --all --recursive --severity high

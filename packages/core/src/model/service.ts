@@ -377,7 +377,13 @@ export class ModelService extends YesImBotService<Config> {
     }
 
     public useEmbeddingGroup(name: string): ModelSwitcher<IEmbedModel> | undefined {
-        if (name === TaskType.Embedding && !this.config.task[name] && !this.config.modelGroups.some((group) => group?.name === name)) return undefined;
+        if (
+            name === TaskType.Embedding &&
+            !this.resolvedTasks?.get(name) &&
+            !this.config.task[name] &&
+            !this.config.modelGroups.some((group) => group?.name === name)
+        )
+            return undefined;
         const groupName = this.resolveGroupName(name);
         if (!groupName) return undefined; // resolveGroupName 内部会记录日志
 

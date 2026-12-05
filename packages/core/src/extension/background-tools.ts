@@ -32,7 +32,22 @@ export interface BackgroundCompletionPayload {
 export class BackgroundTools {
     private readonly registry: BackgroundTaskRegistry;
     private readonly contexts = new Map<string, TaskContext>();
-    private readonly completions = new WeakMap<object, { contexts: TaskContext[]; consumed: boolean; taskIds: string[]; requestId: string }>();
+    private readonly completions = new WeakMap<
+        object,
+        {
+            contexts: TaskContext[];
+            consumed: boolean;
+            taskIds: string[];
+            requestId: string;
+            snapshot?: {
+                requestId: string;
+                originalMessageId?: string;
+                requesterId?: string;
+                originalMessage?: string;
+                tasks: Array<{ id: string; tool: string; state: string; resultPreview?: string; error?: string }>;
+            };
+        }
+    >();
     private stopped = false;
 
     constructor(
@@ -306,13 +321,26 @@ export class BackgroundTools {
             return false;
         }
     }
-    public consumeCompletion(session: Session, payload: BackgroundCompletionPayload) {
-        if (!this.isCompletionCurrent(session, payload)) {
+    public releaseCompletion(session: Session | undefined, payload: unknown): void {
+        if (!payload || typeof payload !== "object") return;
+        const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload);
+        if (completion) {
+            this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+            return;
+        }
+        const requestId = (payload as Partial<BackgroundCompletionPayload>).requestId;
+        if (session && typeof requestId === "string" && requestId) {
             try {
-                this.registry.releaseContinuation(this.owner(session), payload.requestId);
+                this.registry.releaseContinuation(this.owner(session), requestId);
             } catch {
                 /* Session may already be invalidated. */
             }
+        }
+    }
+
+    public consumeCompletion(session: Session, payload: BackgroundCompletionPayload) {
+        if (!this.isCompletionCurrent(session, payload)) {
+            this.releaseCompletion(session, payload);
             return;
         }
         const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
@@ -322,8 +350,14 @@ export class BackgroundTools {
     }
 
     public async readContinuation(session: Session, payload: BackgroundCompletionPayload) {
-        if (!this.isCompletionCurrent(session, payload)) throw new Error("后台任务续接已失效");
+        if (!this.isCompletionCurrent(session, payload)) {
+            this.releaseCompletion(session, payload);
+            throw new Error("后台任务续接已失效");
+        }
         const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
+        if (completion.snapshot) {
+            return structuredClone(completion.snapshot);
+        }
         const source = completion.contexts[0].session;
         const limit = Math.min(1500, Math.floor(6000 / completion.taskIds.length));
         const tasks = await Promise.all(
@@ -357,14 +391,16 @@ export class BackgroundTools {
             this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
             throw new Error("后台任务续接已失效");
         }
-        this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
-        return {
+        const snapshot = {
             requestId: completion.requestId,
             originalMessageId: source.messageId,
             requesterId: source.userId,
             originalMessage: source.content?.slice(0, 1200),
             tasks,
         };
+        completion.snapshot = snapshot;
+        this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+        return structuredClone(snapshot);
     }
 
     public dispose() {

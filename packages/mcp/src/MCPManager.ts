@@ -4,6 +4,8 @@ import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js"
 import { StreamableHTTPClientTransport, StreamableHTTPError } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import Ajv from "ajv";
 import addFormats from "ajv-formats";
+import Ajv2019 from "ajv/dist/2019";
+import Ajv2020 from "ajv/dist/2020";
 import { Context, Schema } from "koishi";
 import { Failed, Infer, replyTurnSignal, type ToolCallResult, type ToolService } from "koishi-plugin-yesimbot";
 
@@ -250,7 +252,10 @@ export class MCPManager {
                 }
                 try {
                     const originalSchema = structuredClone(tool.inputSchema);
-                    const validator = new Ajv({
+                    const rawSchemaUri = (originalSchema as Record<string, unknown>)?.$schema;
+                    const schemaUri = typeof rawSchemaUri === "string" ? rawSchemaUri : "";
+                    const AjvClass = schemaUri.includes("2020-12") ? Ajv2020 : schemaUri.includes("2019-09") ? Ajv2019 : Ajv;
+                    const validator = new AjvClass({
                         strict: true,
                         strictRequired: false,
                         allErrors: false,
@@ -337,14 +342,18 @@ export class MCPManager {
             const payload = {
                 content: result.content ?? [],
                 ...(result.structuredContent !== undefined ? { structuredContent: result.structuredContent } : {}),
-                ...(result._meta !== undefined ? { _meta: result._meta } : {}),
                 isError: result.isError === true,
             };
+            const metadata = result._meta !== undefined ? { mcpMeta: result._meta } : undefined;
             if (result.isError) {
-                return { ...Failed({ name: "MCPToolError", message: "MCP 工具返回失败；副作用状态未知，请勿自动重试", retryable: false }), result: payload };
+                return {
+                    ...Failed({ name: "MCPToolError", message: "MCP 工具返回失败；副作用状态未知，请勿自动重试", retryable: false }),
+                    result: payload,
+                    ...(metadata ? { metadata } : {}),
+                };
             }
             this.logger.success(`工具 ${toolName} 执行成功`);
-            return { status: "success", result: payload };
+            return { status: "success", result: payload, ...(metadata ? { metadata } : {}) };
         } catch (error) {
             this.logger.error(`工具执行异常: ${error.message}`);
             return Failed(error.message);

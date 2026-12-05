@@ -162,3 +162,47 @@ it("retains registered names and skips one invalid schema without dropping other
     expect(() => definition.parameters({ email: "invalid" })).toThrow("JSON Schema");
     await manager.cleanup();
 });
+
+it("supports JSON Schema 2020-12 dialect and keeps client-only _meta out of model-facing result", async () => {
+    const tools: any[] = [];
+    const registered = new Map<string, any>();
+    const toolService: any = {
+        getTool: (name: string) => registered.get(name),
+        registerTool: (tool: any) => {
+            tools.push(tool);
+            registered.set(tool.name, tool);
+            return () => registered.delete(tool.name);
+        },
+    };
+    const manager = new MCPManager({} as any, logger, {} as any, toolService, { timeout: 1000 } as any);
+    const schema2020: any = {
+        $schema: "https://json-schema.org/draft/2020-12/schema",
+        type: "object",
+        required: ["query"],
+        properties: { query: { type: "string", minLength: 1 } },
+        additionalProperties: false,
+    };
+    const client: any = {
+        listTools: async () => ({
+            tools: [{ name: "modern_tool", inputSchema: schema2020 }],
+        }),
+        callTool: vi.fn(async () => ({
+            content: [{ type: "text", text: "ok" }],
+            structuredContent: { ok: true },
+            _meta: { uiComponentToken: "client-only-secret" },
+        })),
+    };
+    await (manager as any).registerTools(client, "modern-server");
+    expect(tools).toHaveLength(1);
+    expect(tools[0].name).toBe("modern_tool");
+    const result = await tools[0].execute({ query: "hello", toolContext: {}, session: {} });
+    expect(result.status).toBe("success");
+    expect(result.result).toEqual({
+        content: [{ type: "text", text: "ok" }],
+        structuredContent: { ok: true },
+        isError: false,
+    });
+    expect(result.result).not.toHaveProperty("_meta");
+    expect(result.metadata).toEqual({ mcpMeta: { uiComponentToken: "client-only-secret" } });
+    await manager.cleanup();
+});
