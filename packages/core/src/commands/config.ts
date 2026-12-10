@@ -1,6 +1,6 @@
 import { Context, h } from "koishi";
 
-import { Config } from "../config";
+import { Config } from "../config/index";
 import { checkConfiguration, findBrokenModelReferences } from "./config-check";
 import { ConfigPathError, listConfigFields, parseConfigPath, parseConfigValue, resolveConfigPath, safeConfigValue, writeConfigValue } from "./config-path";
 

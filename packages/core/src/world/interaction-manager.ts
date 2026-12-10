@@ -4,7 +4,7 @@ import path from "path";
 import { Context, h, Logger } from "koishi";
 import { v4 as uuidv4 } from "uuid";
 
-import { assertReplyTurn } from "../agent/reply-turn";
+import { assertReplyTurn } from "../contracts/reply-turn";
 import type { LoggerService } from "../logger";
 import { getInstanceDirectory } from "../shared";
 import { TableName } from "../shared/constants";
@@ -309,7 +309,11 @@ export class InteractionManager {
                 TableName.SystemEvents,
                 selfId
                     ? {
-                          $or: [channelEvents, { eventScope: "bot", botKey: JSON.stringify([platform, selfId]) }, { eventScope: "global" }],
+                          $or: [
+                              channelEvents,
+                              { eventScope: "bot", botKey: JSON.stringify([platform, selfId]) },
+                              { eventScope: "global", type: { $ne: "history-cleared" } },
+                          ],
                       }
                     : channelEvents,
                 { limit, sort: { timestamp: "desc" } },
@@ -388,6 +392,7 @@ export class InteractionManager {
                     function: entry.function,
                     status: entry.status,
                     result: entry.result,
+                    metadata: entry.metadata,
                     manualRecall: entry.manualRecall,
                     error: entry.error ? escapeEventData(entry.error) : undefined,
                 };

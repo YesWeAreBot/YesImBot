@@ -1,8 +1,8 @@
 import { Argv, Context, Logger, Session, Universal } from "koishi";
 import { CQCode, OneBot } from "koishi-plugin-adapter-onebot";
 
-import { replyTurnSignal } from "../agent/reply-turn";
 import type { AssetService } from "../asset";
+import { replyTurnSignal } from "../contracts/reply-turn";
 import { TableName } from "../shared/constants";
 import type { HistoryConfig } from "./config";
 import { normalizeOneBotMessageContent } from "./onebot-faces";

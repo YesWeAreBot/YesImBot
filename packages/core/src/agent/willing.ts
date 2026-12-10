@@ -70,11 +70,11 @@ export class WillingnessManager {
     // --- 状态存储 ---
     private willingnessScores: Map<string, number> = new Map();
     private lastMessageTimestamps: Map<string, number> = new Map(); // 记录每个对话的最后消息时间，用于计算热度
-    private sessions = new Map<string, Session>();
+    private lastDecayTimestamps: Map<string, number> = new Map();
+    private decayParams: Map<string, { decayHalfLifeSeconds: number; probabilityThreshold: number }> = new Map();
     private participation = new Map<string, Required<Omit<ParticipationSnapshot, "active">>>();
     private backgroundCredits = new Map<string, number>();
-
-    private decayInterval: NodeJS.Timeout | null = null;
+    private decayActive = false;
 
     constructor(ctx: Context, config: Config, logging: LoggerService) {
         this.ctx = ctx;
@@ -124,59 +124,91 @@ export class WillingnessManager {
     }
 
     public startDecayCycle(): void {
-        if (this.decayInterval) return;
-        this.decayInterval = setInterval(() => this._decay(), 1000);
+        if (this.decayActive) return;
+        this.decayActive = true;
+        const now = Date.now();
+        for (const chatId of this.willingnessScores.keys()) {
+            this.lastDecayTimestamps.set(chatId, now);
+        }
     }
 
     public stopDecayCycle(): void {
-        if (this.decayInterval) {
-            clearInterval(this.decayInterval);
-            this.decayInterval = null;
+        if (!this.decayActive) return;
+        const now = Date.now();
+        for (const chatId of this.willingnessScores.keys()) {
+            this._applyLazyDecay(chatId, now);
+        }
+        this.decayActive = false;
+    }
+
+    private _recordDecayParams(chatId: string, lifecycle: { decayHalfLifeSeconds: number; probabilityThreshold: number }, now: number): void {
+        this.decayParams.set(chatId, {
+            decayHalfLifeSeconds: lifecycle.decayHalfLifeSeconds,
+            probabilityThreshold: lifecycle.probabilityThreshold,
+        });
+        if (!this.lastDecayTimestamps.has(chatId)) {
+            this.lastDecayTimestamps.set(chatId, now);
         }
     }
 
-    private _decay(): void {
-        const now = Date.now();
-        for (const chatId of this.willingnessScores.keys()) {
-            const session = this.sessions.get(chatId);
-            if (!session) continue;
+    private _applyLazyDecay(chatId: string, now = Date.now()): void {
+        if (!this.decayActive) return;
+        const params = this.decayParams.get(chatId);
+        if (!params) return;
+        const lastDecay = this.lastDecayTimestamps.get(chatId) ?? now;
+        const elapsedSec = Math.floor((now - lastDecay) / 1000);
+        if (elapsedSec <= 0) return;
 
-            const config = this._getResolvedConfig(session);
-            const { decayHalfLifeSeconds, probabilityThreshold } = config.lifecycle;
+        let currentScore = this.willingnessScores.get(chatId) || 0;
+        if (currentScore === 0) {
+            this.lastDecayTimestamps.set(chatId, lastDecay + elapsedSec * 1000);
+            return;
+        }
 
-            const currentScore = this.willingnessScores.get(chatId) || 0;
-            if (currentScore === 0) continue;
+        const { decayHalfLifeSeconds, probabilityThreshold } = params;
+        const baseFactor = Math.pow(0.5, 1 / decayHalfLifeSeconds);
+        const lastMsgTime = this.lastMessageTimestamps.get(chatId) || 0;
+        let credit = this.backgroundCredits.get(chatId);
 
-            // --- 智能衰减逻辑 ---
-            const baseFactor = Math.pow(0.5, 1 / decayHalfLifeSeconds);
+        // 限制最大步进循环数，超长静默直接按冷态幂次收敛
+        const maxSteps = Math.min(elapsedSec, 3600);
+        for (let step = 1; step <= maxSteps && currentScore > 0; step++) {
+            const tickTime = lastDecay + step * 1000;
             let effectiveFactor = baseFactor;
-
-            // 1. 弹性衰减：意愿值高时，衰减减慢
             if (currentScore > probabilityThreshold) {
-                effectiveFactor = 1.0 - (1.0 - baseFactor) * 0.5; // 衰减强度减半
+                effectiveFactor = 1.0 - (1.0 - baseFactor) * 0.5;
             }
-
-            // 2. 对话热度：如果最近有消息，衰减进一步减慢
-            const lastMsgTime = this.lastMessageTimestamps.get(chatId) || 0;
-            const silenceDurationMs = now - lastMsgTime;
-
+            const silenceDurationMs = tickTime - lastMsgTime;
             if (silenceDurationMs < 15000) {
-                // 15秒内有消息，视为"热"
-                effectiveFactor = 1.0 - (1.0 - effectiveFactor) * 0.3; // 衰减强度再减70%
+                effectiveFactor = 1.0 - (1.0 - effectiveFactor) * 0.3;
             } else if (silenceDurationMs < 60000) {
-                // 1分钟内，视为"温"
-                effectiveFactor = 1.0 - (1.0 - effectiveFactor) * 0.7; // 衰减强度再减30%
+                effectiveFactor = 1.0 - (1.0 - effectiveFactor) * 0.7;
             }
-            // 超过1分钟，按原衰减速度
-
-            const newScore = currentScore * effectiveFactor;
-            this.willingnessScores.set(chatId, newScore < 0.01 ? 0 : newScore);
-            const credit = this.backgroundCredits.get(chatId);
+            currentScore = currentScore * effectiveFactor;
+            if (currentScore < 0.01) {
+                currentScore = 0;
+                credit = undefined;
+                break;
+            }
             if (credit !== undefined) {
-                if (newScore < 0.01) this.backgroundCredits.delete(chatId);
-                else this.backgroundCredits.set(chatId, Math.min(newScore, credit * effectiveFactor));
+                credit = Math.min(currentScore, credit * effectiveFactor);
             }
         }
+        if (elapsedSec > maxSteps && currentScore > 0) {
+            const extraFactor = Math.pow(baseFactor, elapsedSec - maxSteps);
+            currentScore = currentScore * extraFactor;
+            if (currentScore < 0.01) {
+                currentScore = 0;
+                credit = undefined;
+            } else if (credit !== undefined) {
+                credit = Math.min(currentScore, credit * extraFactor);
+            }
+        }
+
+        this.willingnessScores.set(chatId, currentScore);
+        if (credit === undefined) this.backgroundCredits.delete(chatId);
+        else this.backgroundCredits.set(chatId, credit);
+        this.lastDecayTimestamps.set(chatId, lastDecay + elapsedSec * 1000);
     }
 
     /**
@@ -260,6 +292,7 @@ export class WillingnessManager {
         const resolvedProbabilityThreshold = session.resolve(lifecycle.probabilityThreshold);
         const resolvedProbabilityAmplifier = session.resolve(lifecycle.probabilityAmplifier);
 
+        this._applyLazyDecay(chatId);
         const details = this.calculateGain(session, context);
         let currentWillingness = this.willingnessScores.get(chatId) || 0;
         const before = currentWillingness;
@@ -324,6 +357,7 @@ export class WillingnessManager {
 
         // 策略1：直接大幅降低意愿值
         // 这种做法模拟了"我说完这个话题了"
+        this._applyLazyDecay(chatId);
         let currentWillingness = this.willingnessScores.get(chatId) || 0;
         currentWillingness -= resolvedReplyCost; // 基础成本
         this.willingnessScores.set(chatId, Math.max(0, currentWillingness));
@@ -359,7 +393,8 @@ export class WillingnessManager {
     public reset(chatId: string): void {
         this.willingnessScores.delete(chatId);
         this.lastMessageTimestamps.delete(chatId);
-        this.sessions.delete(chatId);
+        this.lastDecayTimestamps.delete(chatId);
+        this.decayParams.delete(chatId);
         this.participation.delete(chatId);
         this.backgroundCredits.delete(chatId);
     }
@@ -367,19 +402,22 @@ export class WillingnessManager {
     public resetAll(): void {
         this.willingnessScores.clear();
         this.lastMessageTimestamps.clear();
-        this.sessions.clear();
+        this.lastDecayTimestamps.clear();
+        this.decayParams.clear();
         this.participation.clear();
         this.backgroundCredits.clear();
     }
 
     public getCurrentWillingness(chatId: string): number {
+        this._applyLazyDecay(chatId);
         return this.willingnessScores.get(chatId) || 0;
     }
 
     /** 后台任务只增加配置的意愿值，不重新计入原消息属性或参与加成。 */
     public addBackgroundWillingness(session: Session, chatId: string, amount: number): { score: number; probability: number } {
-        const { maxWillingness, probabilityThreshold, probabilityAmplifier } = this._getResolvedConfig(session).lifecycle;
-        this.sessions.set(chatId, session);
+        const lifecycle = this._getResolvedConfig(session).lifecycle;
+        const { maxWillingness, probabilityThreshold, probabilityAmplifier } = lifecycle;
+        this._recordDecayParams(chatId, lifecycle, Date.now());
         const gain = Number.isFinite(amount) && amount > 0 ? amount : 0;
         const before = this.getCurrentWillingness(chatId);
         const score = Math.max(0, Math.min(maxWillingness, before + gain));
@@ -424,10 +462,12 @@ export class WillingnessManager {
             this.willingnessScores.set(chatId, Math.max(0, source - available));
             this.willingnessScores.set(currentScoreKey, Math.min(maxWillingness, this.getCurrentWillingness(currentScoreKey) + available));
         }
-        this.sessions.set(currentScoreKey, session);
+        const now = Date.now();
+        this._applyLazyDecay(currentScoreKey, now);
+        this._recordDecayParams(currentScoreKey, this._getResolvedConfig(session).lifecycle, now);
         // Only the message's own topic receives activity, not a different topic
         // selected later from accumulated willingness.
-        this.lastMessageTimestamps.set(currentScoreKey, Date.now());
+        this.lastMessageTimestamps.set(currentScoreKey, now);
 
         const context: MessageContext = {
             chatId: currentScoreKey,
@@ -466,7 +506,7 @@ export class WillingnessManager {
                 }
             }
             if (scoreKey !== currentScoreKey) {
-                this.sessions.set(scoreKey, session);
+                this._recordDecayParams(scoreKey, this._getResolvedConfig(session).lifecycle, now);
                 probability = this.calculateReplyProbability(session, { ...context, chatId: scoreKey, continuationGain: 0 }, 0, (value) => {
                     calculation = value;
                 });

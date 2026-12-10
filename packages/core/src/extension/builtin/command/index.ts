@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 
 import { Argv, Context, h, Logger, Schema } from "koishi";
 
-import { assertReplyTurn, guardReplySession } from "../../../agent/reply-turn";
+import { assertReplyTurn, guardReplySession } from "../../../contracts/reply-turn";
 import { Extension, Tool, withInnerThoughts } from "../../../extension/decorators";
 import { Failed, Success } from "../../../extension/helpers";
 import { Infer } from "../../../extension/types";

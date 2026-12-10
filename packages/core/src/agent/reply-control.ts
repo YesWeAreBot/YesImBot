@@ -1,16 +1,12 @@
 import type { Session } from "koishi";
 
+import type { ReplyTarget } from "../contracts/reply-turn";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
+
+export type { ReplyTarget } from "../contracts/reply-turn";
 
 export const REPLY_CATEGORIES = ["text", "at", "quote", "direct", "system", "scheduled", "background"] as const;
 export type ReplyCategory = (typeof REPLY_CATEGORIES)[number];
-export interface ReplyTarget {
-    platform: string;
-    selfId: string;
-    channelId: string;
-    isDirect?: boolean;
-    guildId?: string;
-}
 export interface ReplyActor {
     id: string;
     origin: { platform: string; selfId: string; channelId: string; adapter?: string };

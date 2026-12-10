@@ -10,6 +10,11 @@ import { RESOURCES_DIR } from "../shared/constants";
 import { YesImBotService } from "../shared/service";
 import { MemoryBlock, MemoryBlockData } from "./memory-block";
 
+interface CachedMemoryEntry {
+    fingerprint: string;
+    block: MemoryBlock;
+}
+
 export class MemoryService extends YesImBotService<Config> {
     private logger: Logger;
 
@@ -19,6 +24,7 @@ export class MemoryService extends YesImBotService<Config> {
     private initialized = false;
     private loadGeneration = 0;
     private coreMemoryBlocks: Map<string, MemoryBlock> = new Map();
+    private fileCache: Map<string, CachedMemoryEntry> = new Map();
 
     constructor(
         ctx: Context,
@@ -32,14 +38,27 @@ export class MemoryService extends YesImBotService<Config> {
     public async start() {
         await this.loadCoreMemoryBlocks();
         if (this.disposed) return;
-        this.watcher = watch(this.config.coreMemoryPath, () => {
-            if (this.reloadTimer) clearTimeout(this.reloadTimer);
-            this.reloadTimer = setTimeout(() => {
-                this.reloadTimer = undefined;
-                void this.loadCoreMemoryBlocks();
-            }, 50);
-        });
+        try {
+            this.watcher = watch(this.config.coreMemoryPath, () => {
+                if (this.reloadTimer) clearTimeout(this.reloadTimer);
+                this.reloadTimer = setTimeout(() => {
+                    this.reloadTimer = undefined;
+                    void this.loadCoreMemoryBlocks();
+                }, 50);
+            });
+            this.watcher.on("error", (error) => {
+                this.logger.warn(`核心记忆目录监听异常，已降级为静态加载: ${error.message}`);
+                try {
+                    this.watcher?.close();
+                } catch {}
+                this.watcher = undefined;
+            });
+        } catch (error) {
+            this.logger.warn(`核心记忆目录监听初始化失败，已降级为静态加载: ${(error as Error).message}`);
+            this.watcher = undefined;
+        }
         // Close the read/watch gap, including files deleted during startup.
+        // Unchanged files hit fileCache via stat fingerprint without re-parsing.
         await this.loadCoreMemoryBlocks();
     }
 
@@ -50,6 +69,7 @@ export class MemoryService extends YesImBotService<Config> {
         this.loadGeneration++;
         for (const block of this.coreMemoryBlocks.values()) block.dispose();
         this.coreMemoryBlocks.clear();
+        this.fileCache.clear();
     }
 
     public getMemoryBlocksForRendering(): MemoryBlockData[] {
@@ -57,7 +77,7 @@ export class MemoryService extends YesImBotService<Config> {
     }
 
     /**
-     * 扫描核心记忆目录，加载所有可用的记忆块
+     * 扫描核心记忆目录，按文件指纹增量加载或复用记忆块，避免未变更文件被反复读取解析。
      */
     public async loadCoreMemoryBlocks() {
         if (this.disposed) return;
@@ -91,37 +111,62 @@ export class MemoryService extends YesImBotService<Config> {
 
             this.initialized = true;
             const next = new Map<string, MemoryBlock>();
+            const nextCache = new Map<string, CachedMemoryEntry>();
+            const newlyCreated: MemoryBlock[] = [];
+
+            const disposeNew = () => {
+                for (const block of newlyCreated) block.dispose();
+            };
+
             for (const file of memoryFiles.sort()) {
                 if (!active()) {
-                    for (const block of next.values()) block.dispose();
+                    disposeNew();
                     return;
                 }
                 const filePath = path.join(memoryPath, file);
                 try {
-                    const block = await MemoryBlock.createFromFile(this.ctx, this.logging, filePath, { watch: false, bindDisposal: false });
+                    const stats = await fs.stat(filePath);
                     if (!active()) {
-                        block.dispose();
-                        for (const loaded of next.values()) loaded.dispose();
+                        disposeNew();
                         return;
                     }
+                    const fingerprint = `${stats.ino}:${stats.size}:${stats.mtimeMs}:${stats.ctimeMs}`;
+                    const cached = this.fileCache.get(filePath);
+                    let block: MemoryBlock;
+                    if (cached && cached.fingerprint === fingerprint) {
+                        block = cached.block;
+                    } else {
+                        block = await MemoryBlock.createFromFile(this.ctx, this.logging, filePath, { watch: false, bindDisposal: false });
+                        newlyCreated.push(block);
+                        if (!active()) {
+                            disposeNew();
+                            return;
+                        }
+                        this.logger.debug(`已从文件 '${file}' 加载核心记忆块 '${block.label}'`);
+                    }
+
                     if (next.has(block.label)) {
-                        block.dispose();
+                        if (!cached || cached.block !== block) block.dispose();
                         this.logger.warn(`发现重复的记忆块标签 '${block.label}'，来自文件 '${filePath}'已忽略`);
                     } else {
                         next.set(block.label, block);
-                        this.logger.debug(`已从文件 '${file}' 加载核心记忆块 '${block.label}'`);
+                        nextCache.set(filePath, { fingerprint, block });
                     }
                 } catch {
                     // A failed block must not prevent loading the remaining files.
                 }
             }
             if (!active()) {
-                for (const block of next.values()) block.dispose();
+                disposeNew();
                 return;
             }
+            const keptBlocks = new Set(next.values());
             const previous = this.coreMemoryBlocks;
             this.coreMemoryBlocks = next;
-            for (const block of previous.values()) block.dispose();
+            this.fileCache = nextCache;
+            for (const block of previous.values()) {
+                if (!keptBlocks.has(block)) block.dispose();
+            }
         } catch (error) {
             if (active()) this.logger.error(`扫描核心记忆目录 '${memoryPath}' 失败: ${error.message}`);
         }

@@ -1,6 +1,6 @@
 import { Argv, Context, h } from "koishi";
 
-import type { ContextBudgetReport } from "../agent/context-budget";
+import type { ContextBudgetReport } from "../contracts/context-budget";
 import type { MemoryService } from "../memory/service";
 import { getContextSnapshots } from "../model/context-snapshot";
 import type { ModelService } from "../model/service";
@@ -281,7 +281,8 @@ async function contextLines(ctx: Context, options: InspectionOptions, deps?: His
             let omittedUntyped = 0;
             let omittedScope = 0;
             for (let offset = 0; ; offset += 500) {
-                const rows: any[] = await ctx.database.get(table as any, query, { fields, limit: 500, offset, sort: { id: "asc" } } as any);
+                const sort = table === TableName.Messages ? { platform: "asc", channelId: "asc", id: "asc" } : { id: "asc" };
+                const rows: any[] = await ctx.database.get(table as any, query, { fields, limit: 500, offset, sort } as any);
                 for (const row of rows) {
                     if (table === TableName.SystemEvents && ["bot", "mind", "global"].includes(row.eventScope)) {
                         omittedScope++;

@@ -1,6 +1,6 @@
 import { Schema, type Context } from "koishi";
 
-import { Config } from "../config";
+import { Config } from "../config/index";
 import { sanitizeDiagnostic } from "../shared/diagnostic-sanitizer";
 
 type Key = string | number;

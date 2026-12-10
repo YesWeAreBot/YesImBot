@@ -1,3 +1,6 @@
+/**
+ * @deprecated Legacy v2.0.0 configuration schema retained solely for migration compatibility. Scheduled for removal in v4.0.
+ */
 import { Computed } from "koishi";
 
 type ChannelDescriptor = {

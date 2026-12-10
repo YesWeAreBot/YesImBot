@@ -45,16 +45,60 @@ export const LoggingConfigSchema: Schema<LoggingConfig> = Schema.object({
         .description("本地日志（可能包含对话内容，请妥善保管）"),
     traceToConsole: Schema.boolean().default(false).description("在 DEBUG 控制台展开对话追踪，模型响应展开，其余正文折叠"),
     level: Schema.union([
-        Schema.const(LogLevel.SILENT).description("SILENT"),
-        Schema.const(LogLevel.ERROR).description("ERROR"),
-        Schema.const(LogLevel.INFO).description("INFO"),
-        Schema.const(LogLevel.DEBUG).description("DEBUG"),
-    ]).default(LogLevel.INFO).description(`全局日志级别<br/>
-    - SILENT: 完全静默，不输出任何日志<br/>
-    - ERROR: 只显示错误信息<br/>
-    - INFO: 显示错误、警告和常规信息<br/>
-    - DEBUG: 显示所有信息，包括详细的调试日志`),
+        Schema.const(LogLevel.SILENT).description("SILENT（静默）"),
+        Schema.const(LogLevel.ERROR).description("ERROR（仅错误）"),
+        Schema.const(LogLevel.INFO).description("INFO（常规与告警）"),
+        Schema.const(LogLevel.DEBUG).description("DEBUG（含调试详情）"),
+    ])
+        .default(LogLevel.INFO)
+        .description("全局日志级别：SILENT 静默 / ERROR 仅错误 / INFO 常规与告警 / DEBUG 全部调试日志"),
 });
+
+const LOGGER_SEGMENT_MAP: Record<string, string> = {
+    智能体核心: "agent",
+    上下文构建器: "agent:context",
+    心跳处理器: "agent:heartbeat",
+    刺激调度器: "agent:scheduler",
+    话题分析: "agent:topics",
+    "TypeSafe 接话判断": "agent:typesafe",
+    意愿管理器: "agent:willing",
+    模型服务: "model",
+    提供商: "model:provider",
+    模型组: "model:group",
+    请求执行器: "model:runner",
+    断路器: "model:breaker",
+    世界状态: "world",
+    "世界状态.指令": "world:cmd",
+    数据上下文构建器: "world:context",
+    "L1 记忆": "world:l1",
+    "L2-语义记忆": "world:l2",
+    "L3-长期记忆": "world:l3",
+    核心记忆: "memory",
+    提示词: "prompt",
+    资源服务: "asset",
+    本地存储驱动: "asset:local",
+    工具管理器: "tool",
+    平台指令: "tool:command",
+    核心工具: "tool:core",
+    群内交互: "tool:interact",
+    群管理: "tool:qmanager",
+    网页工具: "tool:search",
+    日志服务: "log",
+    本地日志: "log:local",
+    对话追踪: "log:trace",
+    错误报告: "log:report",
+};
+
+/** 将历史方括号中文 logger 名称规范为统一的 yesimbot:<module>[:<sub>] 命名空间。 */
+export function normalizeLoggerName(raw?: string): string {
+    const trimmed = (raw ?? "").trim();
+    if (!trimmed || trimmed === "yesimbot") return "yesimbot";
+    if (trimmed.startsWith("yesimbot:")) return trimmed;
+    const bracketSegments = [...trimmed.matchAll(/\[([^\]]+)\]/g)].map((match) => match[1].trim()).filter(Boolean);
+    const segments = bracketSegments.length ? bracketSegments : [trimmed];
+    const mapped = segments.map((segment) => LOGGER_SEGMENT_MAP[segment] ?? segment);
+    return `yesimbot:${mapped.join(":")}`;
+}
 
 function createLevelAwareLoggerProxy(
     logger: Logger,
@@ -82,7 +126,12 @@ function createLevelAwareLoggerProxy(
             if (propName === "extend") {
                 const originalExtend = Reflect.get(target, prop, receiver);
                 return (...args: any[]) => {
-                    const newLogger = originalExtend.apply(target, args);
+                    const nextArgs = [...args];
+                    if (typeof nextArgs[0] === "string") {
+                        const normalized = normalizeLoggerName(nextArgs[0]).replace(/^yesimbot:/, "");
+                        nextArgs[0] = normalized.startsWith(":") ? normalized : `:${normalized}`;
+                    }
+                    const newLogger = originalExtend.apply(target, nextArgs);
                     return createLevelAwareLoggerProxy(newLogger, configuredLevel, reporter, knownSecrets, write);
                 };
             }
@@ -125,13 +174,18 @@ export class LoggerService extends YesImBotService<Config> {
         const search = config.extra?.search as { engines?: Array<{ apiKey?: string }> } | undefined;
         this.knownSecrets = [...(config.providers ?? []), ...(search?.engines ?? [])].flatMap(({ apiKey }) => (apiKey ? [apiKey] : []));
         if (config.logging.local?.enabled) {
-            this.localWriter = new LocalLogWriter(ctx.baseDir, config.logging.local, (message) => ctx.logger("[本地日志]").warn(message), this.knownSecrets);
+            this.localWriter = new LocalLogWriter(
+                ctx.baseDir,
+                config.logging.local,
+                (message) => ctx.logger("yesimbot:log:local").warn(message),
+                this.knownSecrets,
+            );
         }
         const traceToConsole = config.logging.traceToConsole && config.logging.level === LogLevel.DEBUG;
         const traceToFile = !!this.localWriter && config.logging.local?.trace && config.logging.local.level === LogLevel.DEBUG;
         const traceForReport = (config.errorReporting?.enabled || this.localWriter) && shouldCaptureReportConversation(config.errorReporting);
         if (traceToConsole || traceToFile || traceForReport) {
-            const traceLogger = ctx.logger("[对话追踪]");
+            const traceLogger = ctx.logger("yesimbot:log:trace");
             if (traceToConsole) traceLogger.level = LogLevel.DEBUG;
             this.conversationReports = new ConversationReportRecorder((target, entry) => {
                 if (entry.kind === "log") return; // Ordinary logs already use their configured sinks.
@@ -159,7 +213,7 @@ export class LoggerService extends YesImBotService<Config> {
         }
         this.errorReporter = new ErrorReporter(
             config.errorReporting,
-            ctx.logger("[错误报告]"),
+            ctx.logger("yesimbot:log:report"),
             (id, error, conversation) => (conversation ? this.recordError(id, error, conversation) : this.recordError(id, error)),
             this.knownSecrets,
             () => this.conversationReports?.snapshot(),
@@ -170,7 +224,7 @@ export class LoggerService extends YesImBotService<Config> {
             },
         );
         this._logger = createLevelAwareLoggerProxy(
-            ctx.logger("[日志服务]"),
+            ctx.logger("yesimbot:log"),
             config.logging.level,
             this.errorReporter,
             this.knownSecrets,
@@ -212,7 +266,7 @@ export class LoggerService extends YesImBotService<Config> {
     public async recordError(errorId: string, error: Error, conversation?: ConversationReport): Promise<void> {
         if (!this.localWriter) return;
         const file = await this.localWriter.writeWithReceipt({ timestamp: new Date().toISOString(), level: "error", errorId, error, conversation });
-        const logger = this.ctx.logger("[本地日志]");
+        const logger = this.ctx.logger("yesimbot:log:local");
         const prefix = conversationLogPrefix();
         const subject = `${prefix ? `${prefix} ` : ""}错误 ${errorId}`;
         if (file) logger.info("%s", `${subject} · 本地报告已保存：${file}`);
@@ -221,7 +275,8 @@ export class LoggerService extends YesImBotService<Config> {
 
     /** @deprecated */
     public getLogger(name?: string): Logger {
-        const originalLogger = this.ctx?.logger(name as string) || new Logger(name ?? "", {});
+        const normalized = normalizeLoggerName(name);
+        const originalLogger = this.ctx?.logger(normalized) || new Logger(normalized, {});
         return createLevelAwareLoggerProxy(originalLogger, this.config.logging.level, this.errorReporter, this.knownSecrets, this.writeLocal.bind(this));
     }
 }

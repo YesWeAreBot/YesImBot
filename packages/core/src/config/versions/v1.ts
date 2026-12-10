@@ -1,3 +1,6 @@
+/**
+ * @deprecated Legacy v1.0.0 configuration schema retained solely for migration compatibility. Scheduled for removal in v4.0.
+ */
 import { Eval, Session } from "koishi";
 
 type ChannelDescriptor = {
