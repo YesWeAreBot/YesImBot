@@ -132,6 +132,20 @@ export class SemanticMemoryManager {
         return this.generation(target);
     }
 
+    public getChannelType(target: MemoryTarget): HistoryChannelType | undefined {
+        return this.channelType(target);
+    }
+
+    public getLastHistoryClearAt(target: MemoryTarget): number | undefined {
+        const type = this.channelType(target);
+        const candidates = [
+            this.coordination.clearTimestamps.get("all"),
+            type ? this.coordination.clearTimestamps.get(type) : undefined,
+            this.coordination.clearTimestamps.get(this.targetKey(target)),
+        ].filter((ts): ts is number => typeof ts === "number" && Number.isFinite(ts));
+        return candidates.length ? Math.max(...candidates) : undefined;
+    }
+
     public async waitForHistoryClear(target: MemoryTarget): Promise<void> {
         let barriers = [...this.activeClears].filter((entry) => this.matchesScope(target, entry.scope));
         while (barriers.length) {
@@ -197,8 +211,14 @@ export class SemanticMemoryManager {
         }
 
         return this.withHistoryBarrier(scope, async () => {
-            await clearConversationStates(this.ctx.database, scope);
-            return clear();
+            try {
+                await clearConversationStates(this.ctx.database, scope);
+                return await clear();
+            } finally {
+                const completedAt = Date.now();
+                const prev = this.coordination.clearTimestamps.get(key) ?? 0;
+                this.coordination.clearTimestamps.set(key, Math.max(prev, completedAt));
+            }
         });
     }
 

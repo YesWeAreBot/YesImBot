@@ -20,6 +20,107 @@ export function toolData(id: string, protocol: NativeProtocol): { id?: string; p
         throw new Error("原生工具调用标识无效或接入协议不匹配");
     }
 }
+
+export function detectNativeToolIdProtocol(id: unknown): string | undefined {
+    if (typeof id !== "string" || !id) return undefined;
+    if (id.startsWith("yib-native:")) {
+        try {
+            const value = JSON.parse(Buffer.from(id.slice(11), "base64url").toString("utf8"));
+            if (typeof value?.protocol === "string" && value.protocol) return value.protocol;
+        } catch {
+            // Malformed native tool identifier cannot be replayed on any native protocol.
+        }
+        return "unknown-native";
+    }
+    if (id.startsWith("yib-qwen:")) return "qwen-native";
+    return undefined;
+}
+
+function hasValidObjectArgs(raw: unknown): boolean {
+    if (typeof raw !== "string") return false;
+    try {
+        const parsed = JSON.parse(raw || "{}");
+        return !!parsed && typeof parsed === "object" && !Array.isArray(parsed);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Strip provider-specific tool_calls/tool message pairs when failing over across protocols
+ * (e.g. Gemini native -> Anthropic native or native -> chat-completions) and replace them
+ * with a clean, protocol-neutral summary so the target model does not reject foreign metadata.
+ */
+export function sanitizeCrossProtocolToolHistory<T extends Json>(messages: T[], targetProtocol = "chat-completions"): T[] {
+    const strictNative = targetProtocol === "anthropic-native" || targetProtocol === "gemini-native";
+    const droppedIds = new Set<string>();
+    const output: T[] = [];
+
+    for (let i = 0; i < messages.length; i++) {
+        const message = messages[i];
+        if (message?.role === "assistant" && Array.isArray(message.tool_calls) && message.tool_calls.length > 0) {
+            const incompatible = message.tool_calls.some((call: Json) => {
+                const sourceProtocol = detectNativeToolIdProtocol(call?.id);
+                if (sourceProtocol !== undefined && sourceProtocol !== targetProtocol) return true;
+                if (strictNative && !hasValidObjectArgs(call?.function?.arguments)) return true;
+                return false;
+            });
+            if (incompatible) {
+                const batchNames = new Map<string, string>();
+                for (const call of message.tool_calls) {
+                    const id = typeof call?.id === "string" ? call.id : "";
+                    const name = typeof call?.function?.name === "string" && call.function.name ? call.function.name : "unknown_tool";
+                    if (id) {
+                        droppedIds.add(id);
+                        batchNames.set(id, name);
+                    }
+                }
+                const summaryParts: string[] = [];
+                let j = i + 1;
+                while (j < messages.length && messages[j]?.role === "tool" && droppedIds.has(String(messages[j].tool_call_id ?? ""))) {
+                    const toolMsg = messages[j];
+                    const callId = String(toolMsg.tool_call_id ?? "");
+                    const toolName = batchNames.get(callId) ?? "unknown_tool";
+                    let detail = "未执行";
+                    if (typeof toolMsg.content === "string") {
+                        try {
+                            const parsed = JSON.parse(toolMsg.content);
+                            if (parsed?.error?.reason) {
+                                const path = Array.isArray(parsed.error.path) && parsed.error.path.length ? ` (${parsed.error.path.join(".")})` : "";
+                                detail = `${parsed.error.reason}${path}`;
+                            } else if (parsed?.status) {
+                                detail = String(parsed.status);
+                            }
+                        } catch {
+                            // Keep neutral fallback without leaking raw payload.
+                        }
+                    }
+                    summaryParts.push(`${toolName}: ${detail}`);
+                    j++;
+                }
+                if (!summaryParts.length) {
+                    for (const name of batchNames.values()) summaryParts.push(`${name}: 未执行`);
+                }
+                output.push({
+                    role: "system",
+                    content: `上一轮原模型返回的原生工具调用未通过本地校验且未执行（${summaryParts.join("；")}）。跨模型协议故障转移时已清理原协议专属调用历史，请基于当前对话上下文重新通过原生工具接口返回合法调用。`,
+                } as unknown as T);
+                i = j - 1;
+                continue;
+            }
+        }
+        if (message?.role === "tool") {
+            const callId = String(message.tool_call_id ?? "");
+            const sourceProtocol = detectNativeToolIdProtocol(callId);
+            if (droppedIds.has(callId) || (sourceProtocol !== undefined && sourceProtocol !== targetProtocol)) {
+                continue;
+            }
+        }
+        output.push(message);
+    }
+
+    return output;
+}
 export function rejectUnknown(body: Json, allowed: string[]) {
     for (const key of Object.keys(body)) {
         if (body[key] !== undefined && !allowed.includes(key)) throw new Error(`原生接入不支持参数 ${key}，请使用支持的原生参数或兼容协议`);

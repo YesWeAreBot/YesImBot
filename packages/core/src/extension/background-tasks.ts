@@ -271,6 +271,8 @@ export class BackgroundTaskRegistry {
     private finish(task: Task, outcome: BackgroundTaskOutcome, result?: unknown, error?: unknown): void {
         clearTimeout(task.timeout);
         if (!this.current(task)) {
+            task.snapshot.state = task.cancellation?.outcome ?? outcome;
+            task.snapshot.updatedAt = Date.now();
             this.remove(task);
             return;
         }
@@ -294,8 +296,12 @@ export class BackgroundTaskRegistry {
     }
     private settleGroup(group: RequestGroup): void {
         if (!group.sealed || group.settled) return;
+        for (const id of [...group.tasks]) {
+            const task = this.tasks.get(id);
+            if (task) this.current(task);
+        }
+        if (!group.sealed || group.settled) return;
         const tasks = [...group.tasks].map((id) => this.tasks.get(id)).filter((task): task is Task => !!task);
-        for (const task of tasks) this.current(task);
         if (tasks.some((task) => !terminal(task))) return;
         group.settled = true;
         if (this.options.settlement !== "request" || group.invalid || !tasks.length) return;
@@ -315,16 +321,22 @@ export class BackgroundTaskRegistry {
     private makeRoom(): void {
         while (this.tasks.size >= this.options.maxRetained) {
             const removable = [...this.tasks.values()].find(
-                (task) => terminal(task) && (task.hidden || (!task.group.pendingContinuation && (this.options.settlement === "task" || task.group.settled))),
+                (task) =>
+                    terminal(task) &&
+                    (task.hidden || (!task.group.pendingContinuation && (this.options.settlement === "task" || task.group.settled || task.group.invalid))),
             );
             if (!removable) throw new Error("Background task retained history limit reached");
             this.remove(removable);
         }
     }
     private remove(task: Task): void {
+        const group = task.group;
         this.tasks.delete(task.snapshot.id);
-        task.group.tasks.delete(task.snapshot.id);
-        if (task.group.tasks.size) return;
+        group.tasks.delete(task.snapshot.id);
+        if (group.tasks.size) {
+            this.settleGroup(group);
+            return;
+        }
         const requests = this.groups.get(task.owner);
         requests?.delete(task.snapshot.requestId);
         if (!requests?.size) this.groups.delete(task.owner);

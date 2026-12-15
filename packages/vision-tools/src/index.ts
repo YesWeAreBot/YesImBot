@@ -321,16 +321,39 @@ export default class VisionTools {
             image_id: Schema.string().required().description("要搜索的图片ID，例如在 `<img id='12345'>` 中的 `12345`。"),
         }),
     })
+    private createExecutionSignal(toolSignal?: AbortSignal): AbortSignal {
+        return toolSignal ? AbortSignal.any([this.controller.signal, toolSignal]) : this.controller.signal;
+    }
+
+    private async abortableSleep(ms: number, signal: AbortSignal): Promise<void> {
+        signal.throwIfAborted();
+        await new Promise<void>((resolve, reject) => {
+            const onAbort = () => {
+                clearTimeout(timer);
+                signal.removeEventListener("abort", onAbort);
+                reject(signal.reason);
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", onAbort);
+                resolve();
+            }, ms);
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+    }
+
     public async searchImageSource(args: Infer<{ image_id: string; method: string }>): Promise<ToolCallResult> {
+        const signal = this.createExecutionSignal(args.toolContext?.signal);
         try {
-            this.controller.signal.throwIfAborted();
+            signal.throwIfAborted();
             const { image_id, method, session } = args;
             if (session?.isDirect && !this.config.allowPrivateImageSearch) return Failed("当前配置禁止将私聊图片发送给第三方");
             this.ctx.logger.info(`请求使用方法: ${method}`);
 
             const assetService = this.ctx.yesimbot.asset;
             const image = (await assetService.read(image_id, { session, format: "data-url" })) as string;
+            signal.throwIfAborted();
             const imageInfo = await assetService.getInfo(image_id, session);
+            signal.throwIfAborted();
             if (!image || !imageInfo?.mime.startsWith("image/")) {
                 return Failed(`图片获取失败 (ID: ${image_id})，请确认图片ID是否正确。`);
             }
@@ -339,13 +362,13 @@ export default class VisionTools {
 
             switch (this.config.engine) {
                 case "google_lens_serpapi":
-                    return this.searchImageSourceWithGoogleLens(image_id, data);
+                    return await this.searchImageSourceWithGoogleLens(image_id, data, signal);
                 case "google_lens_scraper":
-                    return this.searchImageSourceWithGoogleLensScraper(image_id, data);
+                    return await this.searchImageSourceWithGoogleLensScraper(image_id, data, signal);
                 case "google_vision":
-                    return this.searchImageSourceWithGoogleVision(image_id, data);
+                    return await this.searchImageSourceWithGoogleVision(image_id, data, signal);
                 case "serpapi_reverse_image":
-                    return this.searchImageSourceWithSerpApi(image_id, data);
+                    return await this.searchImageSourceWithSerpApi(image_id, data, signal);
                 default:
                     data;
                     return Failed("没有可用的图片搜索服务，请检查插件配置。");
@@ -362,7 +385,7 @@ export default class VisionTools {
      * @method searchImageSourceWithGoogleVision
      * @description 使用 Google Vision API 进行图像分析。
      */
-    private async searchImageSourceWithGoogleVision(image_id: string, image: { content: string }) {
+    private async searchImageSourceWithGoogleVision(image_id: string, image: { content: string }, signal: AbortSignal = this.controller.signal) {
         const logPrefix = `[VisionAPI][${image_id}]`;
         const GOOGLE_API_KEY = this.config.googleVision?.api_key;
         if (!GOOGLE_API_KEY) {
@@ -371,6 +394,7 @@ export default class VisionTools {
         }
 
         try {
+            signal.throwIfAborted();
             const base64Image = image.content.substring(image.content.indexOf(",") + 1);
             const requestPayload = {
                 requests: [
@@ -382,13 +406,19 @@ export default class VisionTools {
             };
 
             const visionApiUrl = `${VisionTools.GOOGLE_VISION_API_URL}?key=${GOOGLE_API_KEY}`;
-            const response = await this.fetchWithProxy(visionApiUrl, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify(requestPayload),
-            });
+            const response = await this.fetchWithProxy(
+                visionApiUrl,
+                {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify(requestPayload),
+                },
+                signal,
+            );
+            signal.throwIfAborted();
 
             const data = (await response.json()) as GoogleVisionApi.IVisionApiResponse;
+            signal.throwIfAborted();
             if (!data || "error" in data || data.responses?.[0]?.error) {
                 return Failed("Google Vision 服务返回错误，请稍后重试。");
             }
@@ -409,13 +439,15 @@ export default class VisionTools {
      * @method searchImageSourceWithSerpApi
      * @description 使用 SerpApi 的 `google_reverse_image` 引擎进行搜索。
      */
-    private async searchImageSourceWithSerpApi(image_id: string, image: { data: { mime: string } }) {
+    private async searchImageSourceWithSerpApi(image_id: string, image: { data: { mime: string } }, signal: AbortSignal = this.controller.signal) {
         const logPrefix = `[SerpApi-Reverse][${image_id}]`;
         const SERPAPI_KEY = this.config.serpapi?.api_key;
         if (!SERPAPI_KEY) return Failed("管理员未配置SerpApi密钥。");
 
         try {
-            const imageUrl = await this.uploadImage(image_id, image);
+            signal.throwIfAborted();
+            const imageUrl = await this.uploadImage(image_id, image, signal);
+            signal.throwIfAborted();
             if (!imageUrl) return Failed("图片上传失败，无法继续搜索。");
 
             const serpApiUrl = new URL("https://serpapi.com/search.json");
@@ -424,8 +456,10 @@ export default class VisionTools {
             serpApiUrl.searchParams.set("api_key", SERPAPI_KEY);
             serpApiUrl.searchParams.set("hl", "zh-cn");
 
-            const response = await this.fetchWithProxy(serpApiUrl);
+            const response = await this.fetchWithProxy(serpApiUrl, {}, signal);
+            signal.throwIfAborted();
             const data = (await response.json()) as SerpApi.ISerpApiResponse;
+            signal.throwIfAborted();
             if (!data || "error" in data) return Failed("SerpApi 服务返回错误，请稍后重试。");
 
             if (!data.knowledge_graph && (!data.image_results || data.image_results.length === 0)) {
@@ -442,13 +476,15 @@ export default class VisionTools {
      * @method searchImageSourceWithGoogleLens
      * @description 使用 SerpApi 的 `google_lens` 引擎进行搜索。
      */
-    async searchImageSourceWithGoogleLens(image_id: string, image: { content: string; data: { mime: string } }) {
+    async searchImageSourceWithGoogleLens(image_id: string, image: { content: string; data: { mime: string } }, signal: AbortSignal = this.controller.signal) {
         const logPrefix = `[SerpApi-Lens][${image_id}]`;
         const SERPAPI_KEY = this.config.serpapi?.api_key;
         if (!SERPAPI_KEY) return Failed("管理员未配置SerpApi密钥。");
 
         try {
-            const imageUrl = await this.uploadImage(image_id, image);
+            signal.throwIfAborted();
+            const imageUrl = await this.uploadImage(image_id, image, signal);
+            signal.throwIfAborted();
             if (!imageUrl) return Failed("图片上传失败，无法继续搜索。");
 
             const serpApiUrl = new URL("https://serpapi.com/search.json");
@@ -457,8 +493,10 @@ export default class VisionTools {
             serpApiUrl.searchParams.set("api_key", SERPAPI_KEY);
             serpApiUrl.searchParams.set("hl", "zh-cn");
 
-            const response = await this.fetchWithProxy(serpApiUrl);
+            const response = await this.fetchWithProxy(serpApiUrl, {}, signal);
+            signal.throwIfAborted();
             const data = (await response.json()) as GoogleLensApi.GoogleLensResult;
+            signal.throwIfAborted();
             if (!data || "error" in data) return Failed("SerpApi 服务返回错误，请稍后重试。");
 
             if (!data.visual_matches || data.visual_matches.length === 0) {
@@ -476,22 +514,29 @@ export default class VisionTools {
      * @method searchImageSourceWithGoogleLensScraper
      * @description 使用 Puppeteer 直接抓取 Google Lens 网站。
      */
-    async searchImageSourceWithGoogleLensScraper(image_id: string, image: { content: string; data: { mime: string } }) {
+    async searchImageSourceWithGoogleLensScraper(
+        image_id: string,
+        image: { content: string; data: { mime: string } },
+        signal: AbortSignal = this.controller.signal,
+    ) {
         const logPrefix = `[Lens-Scraper][${image_id}]`;
         if (!this.ctx.puppeteer?.browser) return Failed("Puppeteer 服务未启动，无法使用浏览器抓取功能。");
 
         let tempDirPath: string | undefined;
         try {
+            signal.throwIfAborted();
             // 1. 创建临时文件
             tempDirPath = await fs.mkdtemp(path.join(os.tmpdir(), "vision-tools-"));
+            signal.throwIfAborted();
             const tempImagePath = path.join(tempDirPath, `image.${image.data.mime.split("/")[1] || "jpg"}`);
             const imageBuffer = Buffer.from(image.content.split(",")[1], "base64");
             await fs.writeFile(tempImagePath, imageBuffer);
+            signal.throwIfAborted();
             this.ctx.logger.info(`${logPrefix} 临时图片已保存到: ${tempImagePath}`);
 
             // 2. 执行抓取
-            const result = await this.runGoogleLensScraper(tempImagePath);
-            this.controller.signal.throwIfAborted();
+            const result = await this.runGoogleLensScraper(tempImagePath, undefined, signal);
+            signal.throwIfAborted();
             if (!result) {
                 return Failed("浏览器抓取失败，未返回任何结果。");
             }
@@ -609,9 +654,13 @@ export default class VisionTools {
         return summaryParts.join("\n");
     }
 
-    private async fetchWithProxy(url: URL | string, init: RequestInit = {}) {
-        this.controller.signal.throwIfAborted();
-        init.signal = init.signal ? AbortSignal.any([this.controller.signal, init.signal]) : this.controller.signal;
+    private async fetchWithProxy(url: URL | string, init: RequestInit = {}, signal: AbortSignal = this.controller.signal) {
+        const signals: AbortSignal[] = [this.controller.signal];
+        if (signal && signal !== this.controller.signal) signals.push(signal);
+        if (init.signal) signals.push(init.signal as AbortSignal);
+        const combinedSignal = signals.length === 1 ? signals[0] : AbortSignal.any(signals);
+        combinedSignal.throwIfAborted();
+        const requestInit: RequestInit = { ...init, signal: combinedSignal };
         const proxyUrl = this.config.proxy;
         if (proxyUrl) {
             const proxy = new URL(proxyUrl);
@@ -619,19 +668,21 @@ export default class VisionTools {
                 throw new Error("视觉工具代理只支持 HTTP(S) 地址");
             }
             this.ctx.logger.info(`› 使用代理: ${proxy.protocol}//${proxy.host}`);
-            init.dispatcher = new ProxyAgent(proxyUrl);
+            requestInit.dispatcher = new ProxyAgent(proxyUrl);
         }
-        const response = await ufetch(url, init);
+        const response = await ufetch(url, requestInit);
+        combinedSignal.throwIfAborted();
         if (!response.ok) {
             const errorBody = await response.text();
+            combinedSignal.throwIfAborted();
             this.ctx.logger.error(`请求失败 (${response.status}): ${errorBody}`);
             throw new Error(`API 请求失败 (状态 ${response.status}): ${errorBody}`);
         }
         return response;
     }
 
-    private async uploadImage(image_id: string, image: { data: { mime: string } }): Promise<string | null> {
-        this.controller.signal.throwIfAborted();
+    private async uploadImage(image_id: string, image: { data: { mime: string } }, signal: AbortSignal = this.controller.signal): Promise<string | null> {
+        signal.throwIfAborted();
         const apiKey = this.config.uploader?.apiKey;
         if (!apiKey) {
             this.ctx.logger.error("图片上传失败：未配置 uploader.apiKey。");
@@ -640,6 +691,7 @@ export default class VisionTools {
 
         const assetService = this.ctx.yesimbot.asset;
         const imageBuffer = await assetService.read(image_id);
+        signal.throwIfAborted();
         //@ts-ignore
         const file = new File([imageBuffer], `image.${image.data.mime.split("/")[1] || "jpeg"}`, {
             type: image.data.mime,
@@ -650,21 +702,28 @@ export default class VisionTools {
         formData.append("key", apiKey);
 
         try {
-            const response = await this.fetchWithProxy("https://imgur.la/api/1/upload", {
-                method: "POST",
-                body: formData,
-            });
+            const response = await this.fetchWithProxy(
+                "https://imgur.la/api/1/upload",
+                {
+                    method: "POST",
+                    body: formData,
+                },
+                signal,
+            );
+            signal.throwIfAborted();
             if (!response.ok) {
                 const errorBody = await response.text();
                 throw new Error(`图床API错误 (状态 ${response.status}): ${errorBody}`);
             }
             const responseData: any = await response.json();
+            signal.throwIfAborted();
             if (responseData?.status_code === 200) {
                 this.ctx.logger.info(`› 图片上传成功，URL: ${responseData.image.url}`);
                 return responseData.image.url;
             }
             throw new Error(`图床返回未知数据: ${JSON.stringify(responseData)}`);
         } catch (error) {
+            if (signal.aborted) throw error;
             this.ctx.logger.error(`✖ 图片上传失败: ${error.message}`);
             return null;
         }
@@ -681,29 +740,40 @@ export default class VisionTools {
         options: LensScraperOptions = {
             limits: { directResults: 5, visualMatches: 10, relatedSearches: 10 },
         },
+        signal: AbortSignal = this.controller.signal,
     ): Promise<GoogleLensResult> {
         this.ctx.logger.info("🚀 启动浏览器抓取...");
-        this.controller.signal.throwIfAborted();
+        signal.throwIfAborted();
         const page = await this.ctx.puppeteer.page();
         this.pages.add(page);
+        const onAbort = () => {
+            void page.close().catch(() => {});
+        };
+        signal.addEventListener("abort", onAbort, { once: true });
         try {
-            this.controller.signal.throwIfAborted();
+            signal.throwIfAborted();
             await page.setViewport({ width: 1920, height: 1080 });
+            signal.throwIfAborted();
             await page.setUserAgent("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36");
+            signal.throwIfAborted();
 
             this.ctx.logger.info("🌍 导航到 Google Lens 并准备上传...");
             await page.goto("https://lens.google.com/search?p", { waitUntil: "domcontentloaded" });
+            signal.throwIfAborted();
 
             const uploadInputSelector = 'input[type="file"]';
             const inputElement = await page.waitForSelector(uploadInputSelector);
+            signal.throwIfAborted();
             await inputElement!.uploadFile(imagePath);
+            signal.throwIfAborted();
             this.ctx.logger.info(`🖼️ 图片上传成功: ${imagePath}`);
 
             this.ctx.logger.info("⏳ 等待初始识别结果加载...");
             await page.waitForSelector('div[role="navigation"] ::-p-text(全部)', { timeout: 30000 });
+            signal.throwIfAborted();
             this.ctx.logger.info("✅ 初始结果页面加载完成！");
 
-            await sleep(1000);
+            await this.abortableSleep(1000, signal);
 
             // AI Hint
             const aiHintSelector = "div[jsname][data-rl][data-lht]";
@@ -767,12 +837,15 @@ export default class VisionTools {
 
             let visualMatches: Array<{ title: string; link: string }> = [];
             if (visualMatchesUrl) {
+                signal.throwIfAborted();
                 this.ctx.logger.info(`  - 找到“完全匹配”页链接，准备跳转抓取最多 ${options.limits.visualMatches} 条结果...`);
                 await page.goto(visualMatchesUrl, { waitUntil: "networkidle2" });
+                signal.throwIfAborted();
                 // 传入数量限制
-                visualMatches = await this.scrapeGoogleSearchResultsPage(page, options.limits.visualMatches);
+                visualMatches = await this.scrapeGoogleSearchResultsPage(page, options.limits.visualMatches, signal);
             }
 
+            signal.throwIfAborted();
             this.ctx.logger.info(`✨ 抓取完成！`);
 
             return {
@@ -782,9 +855,12 @@ export default class VisionTools {
             };
         } catch (error) {
             this.ctx.logger.error("❌ 浏览器抓取操作过程中发生严重错误:", error);
-            await page.screenshot({ path: `fatal_error_${Date.now()}.png` }).catch(() => {});
+            if (!signal.aborted) {
+                await page.screenshot({ path: `fatal_error_${Date.now()}.png` }).catch(() => {});
+            }
             throw error;
         } finally {
+            signal.removeEventListener("abort", onAbort);
             this.ctx.logger.info("🎬 关闭页面...");
             this.pages.delete(page);
             await page.close().catch(() => {});
@@ -798,12 +874,18 @@ export default class VisionTools {
      * @returns 包含标题和链接的结果数组。
      */
     // 添加 limit 参数，使其更通用
-    private async scrapeGoogleSearchResultsPage(page: Page, limit: number): Promise<Array<{ title: string; link: string }>> {
+    private async scrapeGoogleSearchResultsPage(
+        page: Page,
+        limit: number,
+        signal: AbortSignal = this.controller.signal,
+    ): Promise<Array<{ title: string; link: string }>> {
+        signal.throwIfAborted();
         this.ctx.logger.info(`🔎 正在抓取页面: ${page.url()}，上限 ${limit} 条`);
         const searchResultLinksSelector = 'div[id="rso"] a';
 
         try {
             await page.waitForSelector(searchResultLinksSelector, { timeout: 10000 });
+            signal.throwIfAborted();
 
             // 使用 page.$$eval 一次性完成提取，更高效
             const results = await page.$$eval(
@@ -841,8 +923,9 @@ export default class VisionTools {
             }
             return results;
         } catch (error) {
+            if (signal.aborted) throw error;
             this.ctx.logger.error(`⚠️ 在页面 ${page.url()} 上抓取搜索结果时出错:`, error);
-            await page.screenshot({ path: `scrape_error_${Date.now()}.png` });
+            await page.screenshot({ path: `scrape_error_${Date.now()}.png` }).catch(() => {});
             return [];
         }
     }

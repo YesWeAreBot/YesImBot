@@ -400,6 +400,19 @@ export class WillingnessManager {
         this.backgroundCredits.delete(chatId);
     }
 
+    public getTrackedKeys(): string[] {
+        return [
+            ...new Set([
+                ...this.willingnessScores.keys(),
+                ...this.lastMessageTimestamps.keys(),
+                ...this.lastDecayTimestamps.keys(),
+                ...this.decayParams.keys(),
+                ...this.participation.keys(),
+                ...this.backgroundCredits.keys(),
+            ]),
+        ];
+    }
+
     public resetAll(): void {
         this.willingnessScores.clear();
         this.lastMessageTimestamps.clear();

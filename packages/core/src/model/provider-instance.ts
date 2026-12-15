@@ -5,7 +5,7 @@ import type { LoggerService } from "../logger";
 import { isNotEmpty } from "../shared/utils";
 import { BaseModel } from "./base-model";
 import { ChatModel, IChatModel } from "./chat-model";
-import { ModelAbility, ModelConfig, ProviderConfig } from "./config";
+import { getProviderProtocol, ModelAbility, ModelConfig, ProviderConfig } from "./config";
 import { ContextLimitResult, contextMetadataURL, parseContextLimit, readContextLimitMetadata } from "./context-limit";
 import { observeModelReportTransport } from "./conversation-capture";
 import { EmbedModel, IEmbedModel } from "./embed-model";
@@ -85,6 +85,7 @@ export class ProviderInstance {
         const finalModelConfig: ModelConfig = {
             ...modelConfig,
             providerName: this.name,
+            providerProtocol: getProviderProtocol(this.config.type),
             statelessUserInput: this.config.type === "LM Studio",
             // These native endpoints cannot replay client-owned tool history; use JSON actions.
             ...(["LM Studio", "Workers AI"].includes(this.config.type) ? { disableNativeToolCalling: true } : {}),

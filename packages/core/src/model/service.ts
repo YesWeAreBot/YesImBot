@@ -17,6 +17,7 @@ import { ContextLimitResult } from "./context-limit";
 import { IEmbedModel } from "./embed-model";
 import { EvaluationModel } from "./evaluation-model";
 import { ProviderFactoryRegistry } from "./factories";
+import { sanitizeCrossProtocolToolHistory } from "./native/shared";
 import { ProviderInstance } from "./provider-instance";
 import { getUsageLedger, UsageScope, withUsageScope } from "./usage";
 import { bindUsageOwner } from "./usage-owner";
@@ -111,6 +112,7 @@ class CircuitBreaker {
 export class ModelService extends YesImBotService<Config> {
     private readonly providerInstances = new Map<string, ProviderInstance>();
     private readonly chatGroupSwitchers = new Map<string, ChatModelSwitcher>();
+    private readonly chatModelSwitchers = new Map<string, { model: IChatModel; switcher: ChatModelSwitcher }>();
     private resolvedTasks = new Map<string, string | undefined>();
     private logger: Logger;
     public readonly usageOwner: { context: Context };
@@ -190,18 +192,28 @@ export class ModelService extends YesImBotService<Config> {
 
     /** Fixed selection with the same cancellation, timeout, retry and breaker policy as groups. */
     public useChatModel(providerName: string, modelId: string): IChatModel | null {
-        const model = this.getChatModel(providerName, modelId);
-        if (!model) return null;
-        const switcher = new ChatModelSwitcher(
-            this.ctx,
-            { name: `${providerName}/${modelId}`, models: [{ providerName, modelId }] },
-            () => model,
-            this.logging,
-        );
+        const key = JSON.stringify([providerName, modelId]);
+        let entry = this.chatModelSwitchers.get(key);
+        if (!entry) {
+            const model = this.getChatModel(providerName, modelId);
+            if (!model) return null;
+            const switcher = new ChatModelSwitcher(
+                this.ctx,
+                { name: `${providerName}/${modelId}`, models: [{ providerName, modelId }] },
+                () => model,
+                this.logging,
+            );
+            entry = { model, switcher };
+            this.chatModelSwitchers.set(key, entry);
+        } else if (!this.providerInstances.has(providerName)) {
+            this.chatModelSwitchers.delete(key);
+            return null;
+        }
+        const { model, switcher } = entry;
         return new Proxy(model, {
-            get(target, key) {
-                if (key === "chat") return switcher.chat.bind(switcher);
-                const value = Reflect.get(target, key, target);
+            get(target, prop) {
+                if (prop === "chat") return switcher.chat.bind(switcher);
+                const value = Reflect.get(target, prop, target);
                 return typeof value === "function" ? value.bind(target) : value;
             },
         });
@@ -481,7 +493,11 @@ class RequestExecutor {
                 breaker?.release(generation!);
                 throw error;
             }
-            const result = await this.tryRequestWithModel(model, modelOptions, originalMessages).catch((error) => {
+            const sanitizedMessages = sanitizeCrossProtocolToolHistory(
+                originalMessages as any[],
+                model.config.providerProtocol ?? "chat-completions",
+            ) as ChatRequestOptions["messages"];
+            const result = await this.tryRequestWithModel(model, modelOptions, sanitizedMessages).catch((error) => {
                 breaker?.release(generation!);
                 throw error;
             });

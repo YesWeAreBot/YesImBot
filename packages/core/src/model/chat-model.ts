@@ -12,6 +12,7 @@ import { BaseModel, formatModelIdentity } from "./base-model";
 import { ModelAbility, ModelConfig } from "./config";
 import { parseContextLimit } from "./context-limit";
 import { observeModelReportRequest, withModelConversationReport } from "./conversation-capture";
+import { getNativeFetchProtocol } from "./native-fetch";
 import { StreamDiagnostics } from "./stream-diagnostics";
 import { observeUsageFetch, withUsageScope } from "./usage";
 import type { UsageOwner } from "./usage-owner";
@@ -82,7 +83,13 @@ export class ChatModel extends BaseModel implements IChatModel {
         logging: LoggerService,
         usageOwner?: UsageOwner,
     ) {
-        super(ctx, modelConfig, `[聊天模型] ${formatModelIdentity(modelConfig)}`, logging);
+        const resolvedProtocol = modelConfig.providerProtocol ?? getNativeFetchProtocol(fetch);
+        super(
+            ctx,
+            resolvedProtocol && !modelConfig.providerProtocol ? { ...modelConfig, providerProtocol: resolvedProtocol } : modelConfig,
+            `[聊天模型] ${formatModelIdentity(modelConfig)}`,
+            logging,
+        );
         this.fetch = observeUsageFetch(ctx, { provider: modelConfig.providerName ?? "未知", model: this.id, purpose: "对话" }, fetch, usageOwner);
         this.parseCustomParameters();
     }

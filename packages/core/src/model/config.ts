@@ -76,6 +76,7 @@ export type ModelDescriptor = {
 
 export interface ModelConfig {
     providerName?: string;
+    providerProtocol?: string;
     modelId: string;
     abilities: ModelAbility[];
     /** Declared maximum context, scoped to this provider/model. */

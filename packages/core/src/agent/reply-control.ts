@@ -117,13 +117,19 @@ export class ReplyControl {
         });
     }
     public async resume(target: ReplyTarget, actor?: ReplyActor): Promise<boolean> {
-        const rule = this.get(target);
-        this.rules.delete(replyKey(target));
-        this.invalidate(target, "resume");
+        let removed = false;
         await this.enqueue(async () => {
-            await this.storage.remove(replyKey(target));
+            const id = replyKey(target);
+            const rule = this.get(target);
+            if (!rule) return;
+            await this.storage.remove(id);
+            if (this.rules.get(id) === rule) {
+                this.rules.delete(id);
+            }
+            this.invalidate(target, "resume");
+            removed = true;
             await this.record(target, "resume", rule, actor);
         });
-        return !!rule;
+        return removed;
     }
 }

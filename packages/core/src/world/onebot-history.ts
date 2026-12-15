@@ -163,7 +163,9 @@ export class OneBotHistoryBackfill {
         const generation = this.world.l2_manager.getHistoryGeneration(scope);
         if (target.generation !== generation) {
             target.generation = generation;
-            target.floor = (Math.floor(Date.now() / 1000) + 1) * 1000;
+            const clearAt = this.world.l2_manager.getLastHistoryClearAt?.(scope);
+            const resetFloor = (Math.floor((clearAt ?? Date.now()) / 1000) + 1) * 1000;
+            target.floor = Math.max(target.floor, resetFloor);
         }
         const assertCurrent = () => {
             signal?.throwIfAborted();
