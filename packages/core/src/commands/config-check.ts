@@ -43,6 +43,45 @@ export function findBrokenModelReferences(config: Config): ReferenceIssue[] {
     return issues;
 }
 
+export function findModelConfigurationIssues(config: Config): ReferenceIssue[] {
+    const providers = config.providers ?? [];
+    const groups = config.modelGroups ?? [];
+    const issues: ReferenceIssue[] = [];
+    const add = (path: string, message: string, detail?: string) => {
+        issues.push({ path, message, signature: JSON.stringify([path, message, detail]), detail });
+    };
+
+    const seenProviders = new Set<string>();
+    for (const [i, provider] of providers.entries()) {
+        const path = `providers[${i}]`;
+        if (!provider || typeof provider.name !== "string" || !provider.name.trim() || !Array.isArray(provider.models) || !provider.models.length) {
+            add(path, "缺少提供商名称或模型列表", typeof provider?.name === "string" ? provider.name : undefined);
+            continue;
+        }
+        if (seenProviders.has(provider.name)) {
+            add(`${path}.name`, "提供商名称重复", provider.name);
+        }
+        seenProviders.add(provider.name);
+        for (const [j, model] of provider.models.entries()) {
+            if (!model || typeof model.modelId !== "string" || !model.modelId.trim()) {
+                add(`${path}.models[${j}].modelId`, "缺少有效的模型 ID");
+            }
+        }
+    }
+
+    const seenGroups = new Set<string>();
+    for (const [i, group] of groups.entries()) {
+        if (!group || typeof group.name !== "string" || !group.name.trim()) continue;
+        if (seenGroups.has(group.name)) {
+            add(`modelGroups[${i}].name`, "模型组名称重复", group.name);
+        }
+        seenGroups.add(group.name);
+    }
+
+    issues.push(...findBrokenModelReferences(config));
+    return issues;
+}
+
 /** A local configuration check. Never include credentials or endpoint URLs. */
 export function checkConfiguration(config: Config): string {
     const providers = config.providers ?? [],

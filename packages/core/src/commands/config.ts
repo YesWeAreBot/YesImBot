@@ -1,7 +1,7 @@
 import { Context, h } from "koishi";
 
 import { Config } from "../config/index";
-import { checkConfiguration, findBrokenModelReferences } from "./config-check";
+import { checkConfiguration, findModelConfigurationIssues } from "./config-check";
 import { ConfigPathError, listConfigFields, parseConfigPath, parseConfigValue, resolveConfigPath, safeConfigValue, writeConfigValue } from "./config-path";
 
 export const name = "yesimbot.command.config";
@@ -84,9 +84,12 @@ export function apply(ctx: Context, config: Config) {
                 const replacement = parseConfigValue(ctx, node, value, keys);
                 data = Config(writeConfigValue(structuredClone(config), keys, replacement) as Config);
                 if (["providers", "modelGroups", "task", "topics", "typesafe", "extra"].includes(String(keys[0]))) {
-                    const existing = new Set(findBrokenModelReferences(config).map(({ signature }) => signature));
-                    const broken = findBrokenModelReferences(data).find(({ signature }) => !existing.has(signature));
-                    if (broken) return `未应用：${broken.path} ${broken.message}。请先处理该引用，详情见 conf.check。`;
+                    const existing = new Set(findModelConfigurationIssues(config).map(({ signature }) => signature));
+                    const broken = findModelConfigurationIssues(data).find(({ signature }) => !existing.has(signature));
+                    if (broken) {
+                        const suffix = broken.detail ? `（${broken.detail}）` : "";
+                        return `未应用：${broken.path} ${broken.message}${suffix}。请先处理该配置，详情见 conf.check。`;
+                    }
                 }
             } catch (error) {
                 if (error instanceof ConfigPathError) return error.message;

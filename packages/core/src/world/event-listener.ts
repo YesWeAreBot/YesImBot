@@ -96,6 +96,15 @@ export class EventListenerManager {
                 const trace = this.logging?.startConversationReport?.(session);
                 return withConversationReport(trace, () =>
                     withConversationLog(session, undefined, async () => {
+                        const historyScope = {
+                            platform: session.platform,
+                            channelId: conversationChannelId(session)!,
+                            channelType: (session.isDirect ? "private" : "guild") as "private" | "guild",
+                        };
+                        const generation = this.service.l2_manager?.getHistoryGeneration(historyScope);
+                        const isCurrentGeneration = () =>
+                            generation === undefined || this.service.l2_manager?.getHistoryGeneration(historyScope) === generation;
+
                         let stored: Awaited<ReturnType<WorldStateService["recordMessage"]>>;
                         try {
                             if (isConversationReportEnabled()) {
@@ -104,14 +113,14 @@ export class EventListenerManager {
                                     parsed: session.toJSON(),
                                 });
                             }
-                            stored = await this.recordUserMessage(session);
+                            stored = await this.recordUserMessage(session, generation);
                         } catch (error) {
                             handleError(this.logger, error, "记录用户消息");
                             return next();
                         }
                         const result = await next();
-                        if (stored === "failed" || stored === "invalidated") {
-                            this.logger.debug("消息未写入历史 · 跳过回复判定 · %s", stored);
+                        if (stored === "failed" || stored === "invalidated" || !isCurrentGeneration()) {
+                            this.logger.debug("消息未写入历史或历史已清理 · 跳过回复判定 · %s", stored);
                             return result;
                         }
 
@@ -121,12 +130,17 @@ export class EventListenerManager {
                             for (const result of results) {
                                 if (result.status === "rejected") handleError(this.logger, result.reason, "用户消息前置处理");
                             }
+                            if (!isCurrentGeneration()) {
+                                this.logger.debug("前置处理期间历史已清理 · 跳过回复判定");
+                                return result;
+                            }
                             const stimulus: AgentStimulus<UserMessagePayload> = {
                                 type: "user_message",
                                 channelCid: conversationCid(session),
                                 session,
                                 priority: 5,
                                 payload: { messageIds: [session.messageId!] },
+                                ...(generation !== undefined ? { historyGeneration: generation } : {}),
                             };
                             this.ctx.emit(session, "agent/stimulus", stimulus, this.service.stimulusOwnerId);
                         }
@@ -350,12 +364,14 @@ export class EventListenerManager {
         }
     }
 
-    private async recordUserMessage(session: Session) {
-        const generation = this.service.l2_manager?.getHistoryGeneration({
-            platform: session.platform,
-            channelId: conversationChannelId(session)!,
-            channelType: session.isDirect ? "private" : "guild",
-        });
+    private async recordUserMessage(session: Session, capturedGeneration?: number) {
+        const generation =
+            capturedGeneration ??
+            this.service.l2_manager?.getHistoryGeneration({
+                platform: session.platform,
+                channelId: conversationChannelId(session)!,
+                channelType: session.isDirect ? "private" : "guild",
+            });
         await this.service.observeChannel(session);
         /* prettier-ignore */
         this.logger.info(`用户消息 | 字符数: ${(session.content ?? "").length}`);

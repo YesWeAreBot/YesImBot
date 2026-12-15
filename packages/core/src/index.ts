@@ -57,9 +57,9 @@ export default class YesImBot extends Service<Config> {
     /** 全部子服务启动流程结束后兑现（失败时已记录日志并通知，不向外抛出）。 */
     public readonly ready: Promise<void>;
 
-    /** 仅全部子服务成功启动且尚未卸载时为 true；ready 本身也会在启动失败时兑现。 */
+    /** 仅全部子服务成功启动、模型配置无致命错误且尚未卸载时为 true；ready 本身也会在启动失败时兑现。 */
     public get isReady(): boolean {
-        return !!this.initialized && !this.stopping;
+        return !!this.initialized && !this.stopping && !this.model?.hasFatalConfigError;
     }
 
     constructor(ctx: Context, config: Config) {

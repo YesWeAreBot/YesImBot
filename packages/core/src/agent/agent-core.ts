@@ -160,7 +160,12 @@ export class AgentCore extends YesImBotService<Config> {
     }
 
     private receiveStimulus(stimulus: TracedStimulus): void {
-        if (this.stopped || this.historyResetting(stimulus.session)) {
+        const currentGeneration = this.stimulusGeneration(stimulus);
+        if (
+            this.stopped ||
+            this.historyResetting(stimulus.session) ||
+            (stimulus.historyGeneration !== undefined && currentGeneration !== undefined && stimulus.historyGeneration !== currentGeneration)
+        ) {
             this.releaseDiscardedCompletion(stimulus);
             return;
         }
@@ -174,7 +179,7 @@ export class AgentCore extends YesImBotService<Config> {
         });
         stimulus = {
             ...stimulus,
-            historyGeneration: this.stimulusGeneration(stimulus),
+            historyGeneration: stimulus.historyGeneration ?? currentGeneration,
             channelCid,
             decisionId: this.decisions?.begin(this.replyTarget(session), type, session.messageId),
         };
@@ -525,11 +530,17 @@ export class AgentCore extends YesImBotService<Config> {
         // Subscribe before service startup, but defer all decisions until ready.
         this.ctx.on("agent/stimulus", (stimulus, ownerId) => {
             if (this.stopped || !this.acceptsStimulus(stimulus, ownerId)) return;
-            if (this.historyResetting(stimulus.session)) {
-                this.resetStimuli.set(replyKey(this.replyTarget(stimulus.session)), { stimulus, ownerId, generation: this.stimulusGeneration(stimulus) });
+            const currentGeneration = this.stimulusGeneration(stimulus);
+            if (stimulus.historyGeneration !== undefined && currentGeneration !== undefined && stimulus.historyGeneration !== currentGeneration) {
+                this.releaseDiscardedCompletion(stimulus);
                 return;
             }
-            if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation: this.stimulusGeneration(stimulus) });
+            const generation = stimulus.historyGeneration ?? currentGeneration;
+            if (this.historyResetting(stimulus.session)) {
+                this.resetStimuli.set(replyKey(this.replyTarget(stimulus.session)), { stimulus, ownerId, generation });
+                return;
+            }
+            if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation });
             else this.receiveStimulus(stimulus);
         });
         registerHistoryResetParticipant(ctx, {

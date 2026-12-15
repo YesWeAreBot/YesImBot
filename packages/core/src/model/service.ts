@@ -114,6 +114,11 @@ export class ModelService extends YesImBotService<Config> {
     private resolvedTasks = new Map<string, string | undefined>();
     private logger: Logger;
     public readonly usageOwner: { context: Context };
+    public readonly initializationError?: Error;
+
+    public get hasFatalConfigError(): boolean {
+        return !!this.initializationError && (this.config.providers?.length ?? 0) > 0;
+    }
 
     constructor(
         ctx: Context,
@@ -130,8 +135,9 @@ export class ModelService extends YesImBotService<Config> {
             this.initializeProviders();
             this.registerSchemas();
         } catch (error) {
-            this.logger.error(`模型服务初始化失败 | ${error.message}`);
-            ctx.notifier.create({ type: "danger", content: `模型服务初始化失败 | ${error.message}` });
+            this.initializationError = error instanceof Error ? error : new Error(String(error));
+            this.logger.error(`模型服务初始化失败 | ${this.initializationError.message}`);
+            ctx.notifier.create({ type: "danger", content: `模型服务初始化失败 | ${this.initializationError.message}` });
         }
     }
 
@@ -245,10 +251,15 @@ export class ModelService extends YesImBotService<Config> {
             });
         }
 
+        const providerNames = new Set<string>();
         for (const [index, provider] of this.config.providers.entries()) {
             if (!provider || typeof provider.name !== "string" || !provider.name.trim() || !Array.isArray(provider.models) || !provider.models.length) {
                 throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`providers[${index}] 缺少提供商名称或模型列表`] });
             }
+            if (providerNames.has(provider.name)) {
+                throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`提供商名称重复: ${provider.name}`] });
+            }
+            providerNames.add(provider.name);
             for (const [modelIndex, model] of provider.models.entries()) {
                 if (!model || typeof model.modelId !== "string" || !model.modelId.trim()) {
                     throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`providers[${index}].models[${modelIndex}].modelId 缺少有效的模型 ID`] });

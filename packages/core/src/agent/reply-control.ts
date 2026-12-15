@@ -2,6 +2,7 @@ import type { Session } from "koishi";
 
 import type { ReplyTarget } from "../contracts/reply-turn";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
+import { extractSessionMentions } from "./mention";
 
 export type { ReplyTarget } from "../contracts/reply-turn";
 
@@ -21,7 +22,7 @@ export function replyKey(target: ReplyTarget): string {
 }
 export function messageCategories(session: Session): ReplyCategory[] {
     const categories: ReplyCategory[] = ["text"];
-    if (session.stripped?.atSelf || session.elements?.some((e) => e.type === "at")) categories.push("at");
+    if (extractSessionMentions(session).hasAny) categories.push("at");
     if (session.quote || session.elements?.some((e) => e.type === "quote")) categories.push("quote");
     if (session.isDirect) categories.push("direct");
     return categories;
