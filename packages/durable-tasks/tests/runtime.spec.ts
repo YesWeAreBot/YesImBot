@@ -13,7 +13,7 @@ import * as plugin from "../src/index";
 import { TABLE, TaskStore, registerModels, taskOwner } from "../src/store";
 const session = (channelId = "g", userId = "u", selfId = "bot") =>
     ({ platform: "onebot", selfId, channelId, userId, guildId: "guild", isDirect: false }) as any;
-async function fixture(t: TestContext, enabled = true) {
+async function fixture(t: TestContext, enabled = true, routes: plugin.Config["routes"] = []) {
     const ctx = new Context();
     ctx.plugin(memory);
     const mockFork = ctx.plugin((pluginMock as any).default ?? pluginMock);
@@ -32,8 +32,8 @@ async function fixture(t: TestContext, enabled = true) {
             return () => tools.delete(tool.name);
         },
     };
-    ctx.set("yesimbot", stubYesImBot({ tool, world }));
-    const fork = ctx.plugin(plugin, { enabled, pollIntervalSeconds: 60 });
+    ctx.set("yesimbot", Object.assign(stubYesImBot({ tool, world }), { ctx }));
+    const fork = ctx.plugin(plugin, { enabled, pollIntervalSeconds: 60, routes });
     t.onTestFinished(async () => {
         fork.dispose();
         mockFork.dispose();
@@ -138,6 +138,7 @@ it("runs a real due reminder through database, restored bot session, event write
         async (stimulus) => {
             executed.push(stimulus.type);
             if (stimulus.type === "user_message") await busy;
+            else if (await stimulus.receipt?.current()) stimulus.receipt.finish("completed");
         },
         loggingStub(),
     );
@@ -165,7 +166,8 @@ it("runs a real due reminder through database, restored bot session, event write
     expect(result.status).toBe("success");
     await vi.waitFor(
         async () => {
-            expect((await ctx.database.get(TABLE, { id: result.result.id }))[0].status).toBe("completed");
+            expect(stimuli).toHaveLength(1);
+            expect((await ctx.database.get(TABLE, { id: result.result.id }))[0].status).toBe("running");
         },
         { timeout: 2500, interval: 50 },
     );
@@ -176,6 +178,7 @@ it("runs a real due reminder through database, restored bot session, event write
     expect(executed).toEqual(["user_message"]);
     release();
     await vi.waitFor(() => expect(executed).toEqual(["user_message", "scheduled_task"]));
+    await vi.waitFor(async () => expect((await ctx.database.get(TABLE, { id: result.result.id }))[0].status).toBe("completed"));
 });
 
 it("does not let a session sharing a raw channel id cancel reminders from another guild or chat type", async (t) => {
@@ -391,7 +394,7 @@ async function pendingCoreFixture(t: TestContext, scopePrefix = "", holdDatabase
         fork.dispose();
         await ctx.stop();
     });
-    await vi.waitFor(() => expect(tools.size).toBe(2));
+    await vi.waitFor(() => expect(tools.size).toBe(3));
     await new Promise<void>((done) => setImmediate(done));
     return { ctx, store, queued, running, fork, tools, resolve, reject, resolveDatabase };
 }
@@ -444,4 +447,46 @@ it("waits for database preparation after core readiness before recovery and poll
     f.resolveDatabase();
     await f.ctx.lifecycle.flush();
     await vi.waitFor(async () => expect((await f.store.get(f.running.id))?.status).toBe("failed"));
+});
+
+it("accepts relative reminders and clears only the selected scope", async (t) => {
+    const f = await fixture(t);
+    const schedule = f.tools.get("schedule_reminder");
+    const args = { session: f.session(), delay_seconds: 3600, content: "喝水", idempotency_key: "relative" };
+    expect((await schedule.execute({ ...args, deadline: Date.now() + 90000 })).status).toBe("error");
+    expect((await schedule.execute(args)).status).toBe("success");
+    expect((await schedule.execute({ ...args, session: f.session("other") })).status).toBe("success");
+    const { prepareHistoryReset } = await import("koishi-plugin-yesimbot");
+    const reset = prepareHistoryReset(f.ctx, { platform: "onebot", channelId: "g" });
+    await reset.ready;
+    await reset.finish();
+    expect((await f.ctx.database.get(TABLE, {})).map((t) => t.channelId)).toEqual(["other"]);
+    const all = prepareHistoryReset(f.ctx, { type: "all" });
+    await all.ready;
+    await all.finish();
+    expect(await f.ctx.database.get(TABLE, {})).toEqual([]);
+});
+
+it("waits for the requester in the exact authorized group without copying its content", async (t) => {
+    const f = await fixture(t, true, [
+        { name: "return", platform: "onebot", selfId: "bot", origin: "g", originGuild: "guild", watch: "b", watchGuild: "guild" },
+    ]);
+    const schedule = f.tools.get("schedule_reminder");
+    const args = { session: f.session(), delay_seconds: 3600, content: "回来提醒", idempotency_key: "route", wait_for: "return" };
+    expect((await schedule.execute({ ...args, session: f.session("other") })).status).toBe("error");
+    expect((await schedule.execute({ ...args, wait_for: "unknown" })).status).toBe("error");
+    expect((await schedule.execute(args)).result.status).toBe("waiting");
+    const list = f.tools.get("list_reminders");
+    expect((await list.execute({ session: f.session() })).result).toMatchObject({ rules: ["return"], tasks: [{ status: "waiting" }] });
+    expect((await list.execute({ session: f.session("g", "other") })).result.tasks).toEqual([]);
+    expect((await list.execute({ session: f.session("other") })).result.rules).toEqual([]);
+    const signal = async (s: any) => f.ctx.parallel("yesimbot/before-user-stimulus", { ...s, messageId: "id", content: "secret" });
+    const read = async () => (await f.ctx.database.get(TABLE, {}))[0];
+    await signal(f.session("b", "other"));
+    await signal({ ...f.session("b"), isDirect: true });
+    await signal({ ...f.session("b"), guildId: "wrong" });
+    expect((await read()).status).toBe("waiting");
+    await signal(f.session("b"));
+    expect(await read()).toMatchObject({ status: "queued", channelId: "g", content: "回来提醒" });
+    expect(JSON.stringify(await read())).not.toContain("secret");
 });

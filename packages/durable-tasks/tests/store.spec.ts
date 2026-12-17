@@ -118,3 +118,18 @@ it("rejects an expired duplicate if its request is invalidated during lookup", a
     await expect(store.enqueue(reminder, 2000, () => current)).rejects.toThrow("reminder_request_invalidated");
     expect(await store.get(accepted.id)).toEqual(accepted);
 });
+
+it("expires unmatched rules and ignores receipts from an earlier attempt", async (t) => {
+    const { store } = await fixture(t);
+    const waiting = await store.enqueue({ ...reminder, watchKey: "a" }, 0);
+    await store.signal("a", "user", 1001);
+    expect(await store.due(1002)).toEqual([]);
+    expect((await store.get(waiting.id))?.status).toBe("expired");
+    const next = await store.enqueue({ ...reminder, idempotencyKey: "next" }, 0);
+    await store.claim(next.id, "old");
+    await store.fail(next.id, "failed", "old");
+    await store.retry(next.id, 2000);
+    await store.claim(next.id, "new");
+    expect(await store.complete(next.id, "old")).toBe(false);
+    expect(await store.complete(next.id, "new")).toBe(true);
+});

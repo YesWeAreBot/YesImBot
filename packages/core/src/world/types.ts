@@ -351,6 +351,8 @@ export interface SystemEventPayload {
 
 /** Agent 接收到的外部刺激，是驱动其行为的入口。 */
 export interface AgentStimulus<T> {
+    /** In-process only. Never put callbacks or credentials in prompt payloads. */
+    receipt?: { accept(): void; current(): Promise<boolean>; finish(result: string): void };
     historyGeneration?: number;
     type: StimulusType;
     channelCid: string;

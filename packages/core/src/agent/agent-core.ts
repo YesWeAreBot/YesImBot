@@ -99,6 +99,11 @@ export class AgentCore extends YesImBotService<Config> {
     private readonly activeDecisionIds = this.runtime.activeDecisionIds;
 
     private recordDecision(stimulus: AgentStimulus<any>, update: Partial<DecisionRecord>): void {
+        if (stimulus.type === "scheduled_task" && update.stage && ["completed", "blocked", "cancelled", "failed", "skipped"].includes(update.stage)) {
+            stimulus.receipt?.finish(
+                update.stage === "completed" && update.success ? "completed" : (update.reason ?? (update.stage === "completed" ? "no_reply" : update.stage)),
+            );
+        }
         const decisionId = (stimulus as TracedStimulus).decisionId;
         this.decisions?.update(decisionId, update);
         if (stimulus.reportTrace) withConversationReport(stimulus.reportTrace, () => recordConversationReport("decision", { decisionId, ...update }));
@@ -225,7 +230,8 @@ export class AgentCore extends YesImBotService<Config> {
             this.topics?.noteMessage(session, channelCid);
             this.scheduler.noteUserMessage(channelCid);
         }
-        if (type !== "background_task_completion") this.cancelAssessment(channelCid, true, type === "user_message" ? "new_message" : "system_stimulus");
+        if (type !== "background_task_completion" && type !== "scheduled_task")
+            this.cancelAssessment(channelCid, true, type === "user_message" ? "new_message" : "system_stimulus");
         const config = this.config.typesafe;
         const addressed = session?.isDirect || isBotMention(session);
         const useTypeSafe = config && config.mode !== "off" && config.evaluationModel?.providerName && config.evaluationModel.modelId;
@@ -422,6 +428,10 @@ export class AgentCore extends YesImBotService<Config> {
                         this.toolService.background?.isCompletionCurrent(stimulus.session, stimulus.payload) === true);
                 try {
                     await this.replyControl.flush();
+                    if (stimulus.type === "scheduled_task" && stimulus.receipt && !(await stimulus.receipt.current())) {
+                        this.recordDecision(stimulus, { stage: "cancelled", reason: "reminder_invalidated", success: false });
+                        return;
+                    }
                     const continuation = (stimulus as TracedStimulus).continuation;
                     if (continuation && (stimulus as TracedStimulus).continuationRequired) {
                         const current = await this.worldState.getConversationState(stimulus.session);
@@ -438,7 +448,7 @@ export class AgentCore extends YesImBotService<Config> {
                         this.recordDecision(stimulus, { stage: "blocked", reason: "muted", success: false });
                         return;
                     }
-                    if (stimulus.type !== "background_task_completion") {
+                    if (stimulus.type !== "background_task_completion" && stimulus.type !== "scheduled_task") {
                         this.cancelAssessment(channelCid);
                         this.willing.handlePreReply(channelCid);
                     }
@@ -481,6 +491,7 @@ export class AgentCore extends YesImBotService<Config> {
                 const replyTopic = (stimulus as TracedStimulus).scoringTopic ?? (stimulus as TracedStimulus).topic;
                 if (
                     stimulus.type !== "background_task_completion" &&
+                    stimulus.type !== "scheduled_task" &&
                     success &&
                     valid() &&
                     (!replyTopic || this.topicScores.get(channelCid)?.has(replyTopic.scoreKey))
@@ -531,6 +542,10 @@ export class AgentCore extends YesImBotService<Config> {
         // Subscribe before service startup, but defer all decisions until ready.
         this.ctx.on("agent/stimulus", (stimulus, ownerId) => {
             if (this.stopped || !this.acceptsStimulus(stimulus, ownerId)) return;
+            if (stimulus.type === "scheduled_task" && stimulus.receipt && (this.historyResetting(stimulus.session) || !this.stimulusReady)) {
+                stimulus.receipt.finish("agent_unavailable");
+                return;
+            }
             const currentGeneration = this.stimulusGeneration(stimulus);
             if (stimulus.historyGeneration !== undefined && currentGeneration !== undefined && stimulus.historyGeneration !== currentGeneration) {
                 this.releaseDiscardedCompletion(stimulus);

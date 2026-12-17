@@ -38,6 +38,7 @@ interface Task {
     hidden: boolean;
     launch?: () => void;
     timeout?: ReturnType<typeof setTimeout>;
+    detached?: boolean;
     cancellation?: { outcome: "failed" | "cancelled"; reason: string };
 }
 interface RegistryOptions {
@@ -67,6 +68,7 @@ export class BackgroundTaskRegistry {
     private readonly groups = new Map<string, Map<string, RequestGroup>>();
     private readonly waiting = new Map<string, Set<Task>>();
     private active = 0;
+    private detached = 0;
     private disposed = false;
 
     constructor(
@@ -141,7 +143,8 @@ export class BackgroundTaskRegistry {
                     (error: unknown) => this.finish(task, "failed", undefined, error),
                 )
                 .finally(() => {
-                    this.active--;
+                    if (task.detached) this.detached--;
+                    else this.active--;
                     this.drain();
                 });
         };
@@ -258,6 +261,20 @@ export class BackgroundTaskRegistry {
             if (!queue?.size) this.waiting.delete(task.owner);
             delete task.launch;
             this.finish(task, outcome, undefined, reason);
+        } else {
+            // Give abort-aware tools time to unwind. Bound outstanding ignored aborts
+            // to one extra pool and quarantine all late results.
+            task.timeout = setTimeout(() => {
+                if (this.disposed || terminal(task)) return;
+                if (this.detached < this.options.maxConcurrent) {
+                    task.detached = true;
+                    this.detached++;
+                    this.active--;
+                }
+                this.finish(task, outcome, undefined, reason);
+                this.drain();
+            }, 5000);
+            task.timeout.unref?.();
         }
     }
     private hide(task: Task, reason: string): void {
@@ -269,6 +286,7 @@ export class BackgroundTaskRegistry {
         if (terminal(task)) this.remove(task);
     }
     private finish(task: Task, outcome: BackgroundTaskOutcome, result?: unknown, error?: unknown): void {
+        if (terminal(task)) return;
         clearTimeout(task.timeout);
         if (!this.current(task)) {
             task.snapshot.state = task.cancellation?.outcome ?? outcome;

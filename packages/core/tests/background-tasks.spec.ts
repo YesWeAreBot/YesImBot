@@ -333,3 +333,19 @@ it("cancels, expires and invalidates queued work before executing it", async () 
     await settle();
     expect(read).not.toHaveBeenCalled();
 });
+
+it("quarantines ignored aborts once and never publishes the late result", async () => {
+    vi.useFakeTimers();
+    const { registry, events } = fixture({ maxConcurrent: 1, timeoutMs: 20000, settlement: "task" });
+    const slow = deferred();
+    const t = registry.start("a", "one", "read", async () => slow.promise, undefined, 20);
+    await settle();
+    const next = registry.start("b", "two", "read", async () => "ok");
+    await vi.advanceTimersByTimeAsync(5021);
+    expect(registry.query("a", t.id).state).toBe("failed");
+    expect(registry.query("b", next.id).state).toBe("succeeded");
+    slow.resolve("late");
+    await settle();
+    expect(events.map((e) => e.outcome)).toEqual(["failed", "succeeded"]);
+    expect(registry.query("a", t.id).result).toBeUndefined();
+});

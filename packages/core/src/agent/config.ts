@@ -252,6 +252,7 @@ export type AgentBehaviorConfig = ArousalConfig &
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
         deferredProcessingTime?: number;
+        scheduledQueueCapacity?: number;
         deferredQueueCapacity?: number;
         deferredMaxWaitSeconds?: number;
     };
@@ -286,6 +287,12 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         ])
             .default("skip")
             .description("处理新消息的策略"),
+        scheduledQueueCapacity: Schema.number()
+            .min(1)
+            .max(4096)
+            .step(1)
+            .default(64)
+            .description("每个会话最多排队的定时触发数。超出时拒绝新触发，持久提醒记录失败原因，可手动重试。"),
         deferredQueueCapacity: Schema.number()
             .min(1)
             .max(4096)

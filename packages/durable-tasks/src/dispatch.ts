@@ -32,7 +32,8 @@ export type ReminderEmit = (
         session: Session;
         channelCid: string;
         priority: number;
-        payload: { taskId: string };
+        payload: { taskId: string; content: string; requester: string; deadline: number };
+        receipt: { accept(): void; current(): Promise<boolean>; finish(result: string): void };
     },
     ownerId: string,
 ) => void;
@@ -44,7 +45,7 @@ export async function dispatchReminder(
     session: Session,
     task: DurableTask,
     ownerId: string,
-): Promise<void> {
+): Promise<{ outcome: Promise<string> }> {
     const target = { platform: task.platform, channelId: conversationChannelId(task)!, channelType: task.isDirect ? ("private" as const) : ("guild" as const) };
     const generation = world.l2_manager.getHistoryGeneration(target);
     const valid = () => world.stimulusOwnerId === ownerId && world.l2_manager.getHistoryGeneration(target) === generation;
@@ -63,5 +64,31 @@ export async function dispatchReminder(
         generation,
     );
     if (!recorded || !(await allowed()) || !valid()) throw new Error("delivery_invalidated");
-    emit(session, "agent/stimulus", { type: "scheduled_task", session, channelCid: conversationCid(task), priority: 5, payload: { taskId: task.id } }, ownerId);
+    let accepted = false;
+    let finish!: (result: string) => void;
+    const outcome = new Promise<string>((resolve) => {
+        finish = resolve;
+    });
+    const receipt = {
+        accept: () => {
+            accepted = true;
+        },
+        current: async () => valid() && (await allowed()) && valid(),
+        finish,
+    };
+    emit(
+        session,
+        "agent/stimulus",
+        {
+            type: "scheduled_task",
+            session,
+            channelCid: conversationCid(task),
+            priority: 5,
+            payload: { taskId: task.id, content: task.content, requester: task.requester, deadline: task.deadline },
+            receipt,
+        },
+        ownerId,
+    );
+    if (!accepted) finish("agent_unavailable");
+    return { outcome };
 }
