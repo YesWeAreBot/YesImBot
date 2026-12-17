@@ -168,7 +168,12 @@ export default class SearchExtension {
 
     private async extractStaticPage(url: string, maxLinks: number, signal?: AbortSignal) {
         const timeout = AbortSignal.timeout(this.config.httpTimeout);
-        const response = await downloadPublicMedia(url, 2 * 1024 * 1024, signal ? AbortSignal.any([timeout, signal]) : timeout);
+        const response = await downloadPublicMedia(
+            url,
+            2 * 1024 * 1024,
+            signal ? AbortSignal.any([timeout, signal]) : timeout,
+            this.config.customUA ? { "User-Agent": this.config.customUA } : undefined,
+        );
         if (response.type !== "text/html" && response.type !== "application/xhtml+xml") throw new Error("网页没有返回 HTML");
         signal?.throwIfAborted();
         const page = await this.ctx.puppeteer.page();

@@ -5,7 +5,7 @@ import { Context, Schema, Session } from "koishi";
 import { DEFAULT_BACKGROUND_TOOLS, type BackgroundToolsConfig } from "../contracts/background-tools";
 import { sessionChannelType } from "../contracts/channel-metadata";
 import { guardReplySession, withReplyTurn } from "../contracts/reply-turn";
-import { conversationChannelId, conversationCid } from "../shared/utils/conversation-scope";
+import { conversationOwner, conversationChannelId, conversationCid } from "../shared/utils/conversation-scope";
 import type { WorldStateService } from "../world";
 import { BackgroundTaskRegistry, type BackgroundTaskSettlement, type TaskSnapshot } from "./background-tasks";
 import type { ToolService } from "./service";
@@ -39,6 +39,7 @@ export class BackgroundTools {
             consumed: boolean;
             taskIds: string[];
             requestId: string;
+            results?: Array<ToolCallResult | undefined>;
             snapshot?: {
                 requestId: string;
                 originalMessageId?: string;
@@ -112,13 +113,7 @@ export class BackgroundTools {
             throw new Error("后台任务需要已启用的有效会话");
         if (session.isDirect && !session.userId) throw new Error("私聊会话缺少用户身份");
         if (!this.ctx.filter(session) || !this.world.isChannelAllowed(session)) throw new Error("当前会话无后台任务访问权限");
-        return JSON.stringify([
-            session.platform,
-            session.selfId,
-            conversationChannelId(session),
-            sessionChannelType(session),
-            session.isDirect ? session.userId : "",
-        ]);
+        return JSON.stringify([...conversationOwner(session, session.selfId), sessionChannelType(session), session.isDirect ? session.userId : ""]);
     }
 
     private capture(source: Session): TaskContext {
@@ -356,10 +351,23 @@ export class BackgroundTools {
         }
         const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
         if (completion.snapshot) {
-            return structuredClone(completion.snapshot);
+            const copy = structuredClone(completion.snapshot);
+            await Promise.all(
+                copy.tasks.map(async (task, i) => {
+                    const context = completion.contexts[i];
+                    const result = completion.results?.[i];
+                    const definition = this.tools.getTool(task.tool, context.session);
+                    if (!definition || (result && definition.isResultCurrent && !(await definition.isResultCurrent(result, context.session)))) {
+                        copy.tasks[i] = { id: task.id, tool: task.tool, state: "unavailable" };
+                    }
+                }),
+            );
+            if (!this.isCompletionCurrent(session, payload)) throw new Error("后台任务续接已失效");
+            return copy;
         }
         const source = completion.contexts[0].session;
         const limit = Math.min(1500, Math.floor(6000 / completion.taskIds.length));
+        const results: Array<ToolCallResult | undefined> = [];
         const tasks = await Promise.all(
             completion.taskIds.map(async (id, index) => {
                 const context = completion.contexts[index];
@@ -369,6 +377,7 @@ export class BackgroundTools {
                 if (!definition || (result && definition.isResultCurrent && !(await definition.isResultCurrent(result, context.session)))) {
                     return { id, tool: task.tool, state: "unavailable" };
                 }
+                if (definition.isResultCurrent) results[index] = result;
                 let preview: string | undefined;
                 if (result?.result !== undefined) {
                     try {
@@ -398,6 +407,7 @@ export class BackgroundTools {
             originalMessage: source.content?.slice(0, 1200),
             tasks,
         };
+        completion.results = results;
         completion.snapshot = snapshot;
         this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
         return structuredClone(snapshot);

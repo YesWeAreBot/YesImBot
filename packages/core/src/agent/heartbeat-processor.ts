@@ -712,7 +712,7 @@ export class HeartbeatProcessor {
                 nativeToolCallingFallback: {
                     messages: fallbackMessages ?? messages,
                     abortSignal: replyTurnSignal(),
-                    ...(this.config.streamAction === false ? { stream: false } : {}),
+                    // Transport follows each selected model, just like the primary JSON request.
                     validation: this.createJsonValidation(session, this.contextBuilder.getAttachedImageIds?.(messages) ?? []),
                 },
                 tools,

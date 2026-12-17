@@ -241,8 +241,9 @@ export function applySharedMemory(ctx: Context, config: Config) {
     };
     const recallImpl = async (session: Session, args: { query: string; account_id?: string; start?: string; end?: string; limit?: number }) => {
         const { scope } = await assertEnabled(session);
-        const start = core.parseRecallDate(args.start)?.getTime(),
-            end = core.parseRecallDate(args.end, true)?.getTime();
+        const parseDate = core.parseRecallDate ?? legacyRecallDate;
+        const start = parseDate(args.start)?.getTime(),
+            end = parseDate(args.end, true)?.getTime();
         if (start !== undefined && end !== undefined && start > end) throw new Error("回忆日期格式无效");
         const found = args.account_id ? await store.find(scope, await resolveSharedRef(store, scope, session, args.account_id)) : undefined;
         if (args.account_id && !found) throw new Error("共同域查无此人");
@@ -972,4 +973,18 @@ export function recentPeople(
             ].filter((id): id is string => !!id),
         ),
     ].slice(0, 6);
+}
+
+// Older 3.0.4 cores do not export the date parser.
+function legacyRecallDate(value?: string, end = false) {
+    if (value === undefined) return undefined;
+    const result = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    if (
+        /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        [result.getFullYear(), String(result.getMonth() + 1).padStart(2, "0"), String(result.getDate()).padStart(2, "0")].join("-") !== value
+    )
+        throw new Error("召回日期无效");
+    if (!Number.isFinite(result.getTime())) throw new Error("召回日期无效");
+    if (end && /^\d{4}-\d{2}-\d{2}$/.test(value)) result.setHours(23, 59, 59, 999);
+    return result;
 }

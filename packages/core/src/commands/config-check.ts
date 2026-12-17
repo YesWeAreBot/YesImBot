@@ -87,18 +87,8 @@ export function checkConfiguration(config: Config): string {
     const providers = config.providers ?? [],
         groups = config.modelGroups ?? [];
     const issues: string[] = [];
-    const duplicateNames = (entries: Array<{ name: string }>, label: string) => {
-        const seen = new Set<string>();
-        for (const entry of entries) {
-            if (!entry || typeof entry.name !== "string") continue;
-            if (seen.has(entry.name)) issues.push(`${label}名称重复：${entry.name}；请使用不同名称。`);
-            seen.add(entry.name);
-        }
-    };
-    duplicateNames(providers, "提供商");
-    duplicateNames(groups, "模型组");
     if (!providers.length) issues.push("尚未配置模型提供商，请先添加提供商和对话模型。");
-    issues.push(...findBrokenModelReferences(config).map(({ path, message, detail }) => `${path} ${message}${detail ? ` ${detail}` : ""}。`));
+    issues.push(...findModelConfigurationIssues(config).map(({ path, message, detail }) => `${path} ${message}${detail ? ` ${detail}` : ""}。`));
     const tasks = config.task ?? {};
     if (!tasks.chat) issues.push("未指定对话模型组，请为 chat 选择模型组。");
     const embedding = groups.find((group) => group?.name === tasks.embed);

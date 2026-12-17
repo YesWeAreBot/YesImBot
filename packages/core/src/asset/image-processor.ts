@@ -24,15 +24,15 @@ export class ImageProcessor {
 
     private async withSlot<T>(task: () => Promise<T>): Promise<T> {
         if (this.activeJobs >= this.maxConcurrency) {
+            if (this.queue.length >= this.maxConcurrency * 4) throw new Error("图片处理队列已满");
             await new Promise<void>((resolve) => this.queue.push(resolve));
-        }
-        this.activeJobs++;
+        } else this.activeJobs++;
         try {
             return await task();
         } finally {
-            this.activeJobs--;
             const next = this.queue.shift();
             if (next) next();
+            else this.activeJobs--;
         }
     }
 

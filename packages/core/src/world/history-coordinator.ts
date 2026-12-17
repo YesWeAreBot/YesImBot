@@ -42,6 +42,8 @@ export function historyCoordinator(database: object): HistoryCoordination {
         };
         coordinators.set(database, state);
     }
+    // A hot reload can reuse a coordinator created before clear timestamps existed.
+    state.clearTimestamps ??= new Map();
     return state;
 }
 

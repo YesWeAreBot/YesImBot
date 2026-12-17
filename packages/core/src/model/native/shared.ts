@@ -81,29 +81,37 @@ export function sanitizeCrossProtocolToolHistory<T extends Json>(messages: T[], 
                     const toolMsg = messages[j];
                     const callId = String(toolMsg.tool_call_id ?? "");
                     const toolName = batchNames.get(callId) ?? "unknown_tool";
-                    let detail = "未执行";
+                    let detail = "执行状态未知";
                     if (typeof toolMsg.content === "string") {
                         try {
                             const parsed = JSON.parse(toolMsg.content);
-                            if (parsed?.error?.reason) {
-                                const path = Array.isArray(parsed.error.path) && parsed.error.path.length ? ` (${parsed.error.path.join(".")})` : "";
-                                detail = `${parsed.error.reason}${path}`;
-                            } else if (parsed?.status) {
-                                detail = String(parsed.status);
-                            }
+                            if (parsed?.executed === false) {
+                                detail = "未执行";
+                                const reason = parsed.error?.reason;
+                                if (typeof reason === "string" && /^[a-z_]{1,64}$/.test(reason)) detail += " " + reason;
+                                const path = parsed.error?.path;
+                                if (
+                                    Array.isArray(path) &&
+                                    path.length &&
+                                    path.length <= 16 &&
+                                    path.every((part) => typeof part === "number" || (typeof part === "string" && /^[\w.-]{1,128}$/.test(part)))
+                                )
+                                    detail += " (" + path.join(".") + ")";
+                            } else if (parsed?.status === "success") detail = "已成功执行";
+                            else if (parsed?.status === "partial") detail = "部分执行";
+                            else if (parsed?.status === "error" || parsed?.status === "failed") detail = "返回错误，副作用未知";
                         } catch {
                             // Keep neutral fallback without leaking raw payload.
                         }
                     }
                     summaryParts.push(`${toolName}: ${detail}`);
+                    batchNames.delete(callId);
                     j++;
                 }
-                if (!summaryParts.length) {
-                    for (const name of batchNames.values()) summaryParts.push(`${name}: 未执行`);
-                }
+                for (const name of batchNames.values()) summaryParts.push(`${name}: 执行状态未知`);
                 output.push({
                     role: "system",
-                    content: `上一轮原模型返回的原生工具调用未通过本地校验且未执行（${summaryParts.join("；")}）。跨模型协议故障转移时已清理原协议专属调用历史，请基于当前对话上下文重新通过原生工具接口返回合法调用。`,
+                    content: `跨协议切换前的工具状态（${summaryParts.join("；")}）。仅可纠正确认未执行的调用，勿重复已成功或状态未知的操作。`,
                 } as unknown as T);
                 i = j - 1;
                 continue;

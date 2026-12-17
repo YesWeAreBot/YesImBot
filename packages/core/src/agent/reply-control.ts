@@ -78,6 +78,7 @@ export class ReplyControl {
             this.rules.delete(id);
             this.invalidate(target, "expired");
             void this.enqueue(async () => {
+                if (this.rules.has(id)) return;
                 await this.storage.remove(id);
                 await this.record(target, "expired", rule);
             }).catch(this.backgroundError);
@@ -102,17 +103,18 @@ export class ReplyControl {
         if (blocked.some((c) => c !== "all" && !REPLY_CATEGORIES.includes(c as ReplyCategory))) throw new Error("无效的抑制类别");
         if (duration !== null && (!Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(this.now() + duration)))
             throw new Error("无效的暂停时长");
-        const reason = this.get(target) ? "replace" : "pause";
+
         const rule: ReplyRule = {
             ...target,
             id: replyKey(target),
             blocked: [...new Set(blocked)],
             expiresAt: duration === null ? null : this.now() + duration,
         };
-        this.rules.set(rule.id, rule);
-        this.invalidate(target, reason);
         await this.enqueue(async () => {
+            const reason = this.peek(target) ? "replace" : "pause";
             await this.storage.save(rule);
+            this.rules.set(rule.id, rule);
+            this.invalidate(target, reason);
             await this.record(target, reason, rule, actor);
         });
     }
