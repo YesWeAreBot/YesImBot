@@ -252,6 +252,8 @@ export type AgentBehaviorConfig = ArousalConfig &
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
         deferredProcessingTime?: number;
+        deferredQueueCapacity?: number;
+        deferredMaxWaitSeconds?: number;
     };
 
 export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.intersect([
@@ -284,6 +286,18 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         ])
             .default("skip")
             .description("处理新消息的策略"),
+        deferredQueueCapacity: Schema.number()
+            .min(1)
+            .max(4096)
+            .step(1)
+            .default(64)
+            .description("延迟处理最多等待的会话数。每个会话合并为一次触发，满额时跳过新会话的延迟回复，保留消息历史。"),
+        deferredMaxWaitSeconds: Schema.number()
+            .min(1)
+            .max(86400)
+            .step(1)
+            .default(180)
+            .description("延迟触发最长等待时间（秒），包含当前回复耗时和安静期。替换为新触发后重新计时，超时放弃补回。"),
         deferredProcessingTime: Schema.number().default(10000).description("延迟处理策略的安静期时间（毫秒），仅 deferred 策略使用"),
     })
         .collapse()

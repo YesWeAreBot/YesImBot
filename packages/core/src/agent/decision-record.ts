@@ -143,6 +143,8 @@ const reasons: Record<string, string> = {
     probability_roll: "随机判定",
     below_threshold: "意愿未超过阈值",
     busy: "会话正忙",
+    deferred_queue_full: "延迟回复会话数已达上限",
+    deferred_expired: "延迟回复等待超时",
     debounce_replaced: "被合并后的新消息替代",
     assessment_replaced: "语义判断被新消息替代",
     pause: "暂停会话",
