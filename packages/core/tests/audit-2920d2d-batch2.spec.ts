@@ -269,43 +269,6 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
     });
 
     it("#11: ModelService.useChatModel reuses circuit breaker state per (provider, model) while isolating instances", async () => {
-        const makeService = () => {
-            const logger: any = { extend: () => logger, debug() {}, info() {}, warn() {}, error() {}, success() {} };
-            const ctx: any = stubCtx({ logging: { getLogger: () => logger } }, { notifier: { create: vi.fn() }, schema: { set: vi.fn() } });
-            const config = Config({
-                providers: [
-                    {
-                        name: "p1",
-                        type: "OpenAI",
-                        apiKey: "k",
-                        baseURL: "https://breaker.invalid/v1",
-                        models: [
-                            {
-                                modelId: "m1",
-                                abilities: [ModelAbility.Chat],
-                                parameters: { stream: false },
-                                retryPolicy: { maxRetries: 0 },
-                                circuitBreakerPolicy: { failureThreshold: 2, cooldownSeconds: 60 },
-                            },
-                        ],
-                    },
-                ],
-                modelGroups: [{ name: "g1", models: [{ providerName: "p1", modelId: "m1" }] }],
-                task: { chat: "g1" },
-            } as any);
-            const service = new ModelService(ctx, config, loggingStub(logger));
-            let attempts = 0;
-            const underlying = service.getChatModel("p1", "m1")!;
-            (underlying as any).chat = async () => {
-                attempts++;
-                throw new Error("upstream down");
-            };
-            // Replace provider's getChatModel to return our spy model
-            const provider = (service as any).providerInstances.get("p1");
-            provider.getChatModel = () => underlying;
-            return { service, getAttempts: () => attempts };
-        };
-
         const s1 = makeService();
         // Each call goes through a fresh useChatModel(...) handle; failures must accumulate
         await expect(s1.service.useChatModel("p1", "m1")!.chat({ messages: [{ role: "user", content: "1" }] })).rejects.toThrow();
@@ -481,3 +444,40 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
         expect(willing.getCurrentWillingness(hotKey)).toBeGreaterThan(0);
     });
 });
+
+const makeService = () => {
+    const logger: any = { extend: () => logger, debug() {}, info() {}, warn() {}, error() {}, success() {} };
+    const ctx: any = stubCtx({ logging: { getLogger: () => logger } }, { notifier: { create: vi.fn() }, schema: { set: vi.fn() } });
+    const config = Config({
+        providers: [
+            {
+                name: "p1",
+                type: "OpenAI",
+                apiKey: "k",
+                baseURL: "https://breaker.invalid/v1",
+                models: [
+                    {
+                        modelId: "m1",
+                        abilities: [ModelAbility.Chat],
+                        parameters: { stream: false },
+                        retryPolicy: { maxRetries: 0 },
+                        circuitBreakerPolicy: { failureThreshold: 2, cooldownSeconds: 60 },
+                    },
+                ],
+            },
+        ],
+        modelGroups: [{ name: "g1", models: [{ providerName: "p1", modelId: "m1" }] }],
+        task: { chat: "g1" },
+    } as any);
+    const service = new ModelService(ctx, config, loggingStub(logger));
+    let attempts = 0;
+    const underlying = service.getChatModel("p1", "m1")!;
+    (underlying as any).chat = async () => {
+        attempts++;
+        throw new Error("upstream down");
+    };
+    // Replace provider's getChatModel to return our spy model
+    const provider = (service as any).providerInstances.get("p1");
+    provider.getChatModel = () => underlying;
+    return { service, getAttempts: () => attempts };
+};

@@ -4,3 +4,5 @@ export * from "./types";
 export { normalizeOneBotMessageContent } from "./onebot-faces";
 
 export * from "./history-reset";
+
+export { parseRecallDate } from "./raw-recall";

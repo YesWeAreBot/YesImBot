@@ -506,7 +506,7 @@ export class SummaryWorker {
         this.checkpoints.set(job.key, saved?.sourceCursor ?? sourceCursor);
         return proposal.id;
     }
-    async reset() {
+    async reset(purge = true) {
         this.suspended = true;
         this.epoch++;
         for (const timer of this.retryTimers) clearTimeout(timer);
@@ -523,7 +523,7 @@ export class SummaryWorker {
         await Promise.allSettled(this.persistence);
         await this.idle();
         const scopes = ((await this.config.durableQueue?.list()) ?? []).map((job) => job.scope);
-        await this.config.durableQueue?.purge();
+        if (purge) await this.config.durableQueue?.purge();
         return scopes;
     }
     resume() {

@@ -2,7 +2,7 @@ import * as fs from "fs/promises";
 import * as os from "os";
 import path from "path";
 
-import { Context, Schema, sleep } from "koishi";
+import { Context, Schema } from "koishi";
 import {} from "koishi-plugin-puppeteer";
 import { Extension, Failed, Infer, Success, Tool, ToolCallResult, withInnerThoughts } from "koishi-plugin-yesimbot";
 import type { Page, Target } from "puppeteer-core";
@@ -314,13 +314,6 @@ export default class VisionTools {
         }
     }
 
-    @Tool({
-        name: "search_image_source",
-        description: "对图片进行反向搜索，查找其网络来源、识别内容（角色、作品、梗）或寻找视觉上相似的图片。",
-        parameters: withInnerThoughts({
-            image_id: Schema.string().required().description("要搜索的图片ID，例如在 `<img id='12345'>` 中的 `12345`。"),
-        }),
-    })
     private createExecutionSignal(toolSignal?: AbortSignal): AbortSignal {
         return toolSignal ? AbortSignal.any([this.controller.signal, toolSignal]) : this.controller.signal;
     }
@@ -341,6 +334,13 @@ export default class VisionTools {
         });
     }
 
+    @Tool({
+        name: "search_image_source",
+        description: "对图片进行反向搜索，查找其网络来源、识别内容（角色、作品、梗）或寻找视觉上相似的图片。",
+        parameters: withInnerThoughts({
+            image_id: Schema.string().required().description("要搜索的图片ID，例如在 `<img id='12345'>` 中的 `12345`。"),
+        }),
+    })
     public async searchImageSource(args: Infer<{ image_id: string; method: string }>): Promise<ToolCallResult> {
         const signal = this.createExecutionSignal(args.toolContext?.signal);
         try {

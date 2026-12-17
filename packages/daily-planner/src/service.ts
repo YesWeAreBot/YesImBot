@@ -153,7 +153,7 @@ export class DailyPlannerService {
             const originalBinding = binding();
             const target = { platform: session.platform, channelId: conversationChannelId(session)! };
             const world = this.ctx.yesimbot.world;
-            const page = await world.recallContext(session, { kind: "l2", limit: 20 });
+            const page = await world.recallContext(session, { kind: "l2", limit: 20, latest: true });
             const validate = () => {
                 if (
                     this.disposed ||

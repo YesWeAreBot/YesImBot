@@ -229,19 +229,6 @@ describe("audit 2920d2d batch 1 (#02, #03, #04, #06, #07)", () => {
     it("#06: unifies OneBot Markdown @ with standard @ across mention, reply-control, willingness, and continuation", () => {
         const mdSelf = h("markdown", { content: "[@bot](mqqapi://markdown/mention?at_type=1&at_tinyid=42) hi" });
         const mdOther = h("markdown", { content: "[@alice](mqqapi://markdown/mention?at_type=1&at_tinyid=99) hi" });
-        const makeSession = (elements: h[]) =>
-            ({
-                platform: "onebot",
-                selfId: "42",
-                userId: "u1",
-                channelId: "g1",
-                isDirect: false,
-                content: "hi",
-                bot: { selfId: "42" },
-                stripped: { atSelf: false, content: "hi" },
-                elements,
-                resolve: (value: unknown) => value,
-            }) as any;
 
         const selfSession = makeSession([mdSelf]);
         const otherSession = makeSession([mdOther]);
@@ -345,3 +332,17 @@ describe("audit 2920d2d batch 1 (#02, #03, #04, #06, #07)", () => {
         expect(observedStreams).toEqual([false, false]);
     });
 });
+
+const makeSession = (elements: h[]) =>
+    ({
+        platform: "onebot",
+        selfId: "42",
+        userId: "u1",
+        channelId: "g1",
+        isDirect: false,
+        content: "hi",
+        bot: { selfId: "42" },
+        stripped: { atSelf: false, content: "hi" },
+        elements,
+        resolve: (value: unknown) => value,
+    }) as any;
