@@ -27,7 +27,7 @@ async function setup() {
         // 构造注入后 AgentCore 通过 this.modelService 取接话评估模型。
         modelService: model,
         config: {
-            typesafe: {
+            systemOne: {
                 mode: "adjust",
                 evaluationModel: { providerName: "test", modelId: "test" },
                 interests: "test",

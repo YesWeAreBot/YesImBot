@@ -30,7 +30,7 @@ import { registerReplyCommands } from "./reply-commands";
 import { ReplyControl, ReplyCategory, ReplyTarget, messageCategories, replyKey } from "./reply-control";
 import { StimulusScheduler } from "./scheduler";
 import { TopicManager, TopicSnapshot } from "./topics";
-import { TypeSafeEvaluator } from "./typesafe";
+import { SystemOneEvaluator } from "./typesafe";
 import { WillingnessManager } from "./willing";
 
 type TracedStimulus = AgentStimulus<any> & {
@@ -153,7 +153,7 @@ export class AgentCore extends YesImBotService<Config> {
         if (!pending) return;
         this.pendingAssessments.delete(channelCid);
         pending.controller.abort();
-        this.recordDecision(pending.stimulus, { assessment: { mode: this.config.typesafe?.mode ?? "off", multiplier: null, status: "cancelled" } });
+        this.recordDecision(pending.stimulus, { assessment: { mode: this.config.systemOne?.mode ?? "off", multiplier: null, status: "cancelled" } });
         if (settle && this.replyControl.valid(this.replyTarget(pending.stimulus.session), pending.token)) {
             withConversationReport(pending.stimulus.reportTrace, () =>
                 withConversationLog(pending.stimulus.session, (pending.stimulus as TracedStimulus).decisionId, () => {
@@ -232,12 +232,12 @@ export class AgentCore extends YesImBotService<Config> {
         }
         if (type !== "background_task_completion" && type !== "scheduled_task")
             this.cancelAssessment(channelCid, true, type === "user_message" ? "new_message" : "system_stimulus");
-        const config = this.config.typesafe;
+        const config = this.config.systemOne;
         const addressed = session?.isDirect || isBotMention(session);
-        const useTypeSafe = config && config.mode !== "off" && config.evaluationModel?.providerName && config.evaluationModel.modelId;
+        const useSystemOne = config && config.mode !== "off" && config.evaluationModel?.providerName && config.evaluationModel.modelId;
         const useTopics = this.config.topics?.enabled && this.config.topics.model?.providerName && this.config.topics.model.modelId;
-        if (type !== "user_message" || addressed || this.scheduler.isBusy(channelCid) || (!useTypeSafe && !useTopics)) {
-            if (type === "user_message" && (useTypeSafe || useTopics) && addressed)
+        if (type !== "user_message" || addressed || this.scheduler.isBusy(channelCid) || (!useSystemOne && !useTopics)) {
+            if (type === "user_message" && (useSystemOne || useTopics) && addressed)
                 this.logger.debug(`跳过辅助模型评估 · ${session.isDirect ? "私聊" : "明确 @ 机器人"}`);
             this.recordDecision(stimulus, { assessment: { mode: config?.mode ?? "off", multiplier: null, status: "bypassed" } });
             const cachedTopic = type === "user_message" && !addressed && useTopics ? this.topics?.getCurrent(channelCid) : undefined;
@@ -249,8 +249,8 @@ export class AgentCore extends YesImBotService<Config> {
         this.pendingAssessments.set(channelCid, pending);
         let answers: { addressed: number; interested: number; others: number } | undefined;
         this.recordDecision(stimulus, { stage: "assessing", assessment: { mode: config?.mode ?? "off", multiplier: null, status: "pending" } });
-        const semantic = useTypeSafe
-            ? new TypeSafeEvaluator(this.ctx, this.config, this.modelService).evaluate(session, pending.controller.signal, (value) => {
+        const semantic = useSystemOne
+            ? new SystemOneEvaluator(this.ctx, this.config, this.modelService).evaluate(session, pending.controller.signal, (value) => {
                   answers = value;
               })
             : Promise.resolve(null);
@@ -269,7 +269,7 @@ export class AgentCore extends YesImBotService<Config> {
                     assessment: { mode: config?.mode ?? "off", multiplier, answers, status: multiplier === null ? "unavailable" : "completed" },
                 });
                 const details: string[] = [];
-                if (useTypeSafe) {
+                if (useSystemOne) {
                     const factor = multiplier?.toFixed(3) ?? "结果不可用";
                     details.push(`System One ${factor}${config?.mode === "adjust" ? "（参与计分）" : "（仅观察）"}`);
                 }
@@ -307,9 +307,9 @@ export class AgentCore extends YesImBotService<Config> {
         super(ctx, config);
         this.logging = deps.logging;
         this.logger = deps.logging.getLogger("[智能体核心]");
-        const evaluation = config.typesafe?.evaluationModel;
+        const evaluation = config.systemOne?.evaluationModel;
         const topicModel = config.topics?.model;
-        if (config.typesafe && config.typesafe.mode !== "off" && (!evaluation?.providerName || !evaluation.modelId))
+        if (config.systemOne && config.systemOne.mode !== "off" && (!evaluation?.providerName || !evaluation.modelId))
             this.logger.warn("System One 已启用，但未指定评估模型");
         if (config.topics?.enabled && (!topicModel?.providerName || !topicModel.modelId)) this.logger.warn("话题评估已启用，但未指定评估模型");
         this.worldState = deps.world;
@@ -331,7 +331,7 @@ export class AgentCore extends YesImBotService<Config> {
                 ctx,
                 config.topics,
                 { logging: deps.logging, model: deps.model },
-                (session) => config.typesafe?.interests?.trim() || session.resolve(config.interest.keywords).join("、"),
+                (session) => config.systemOne?.interests?.trim() || session.resolve(config.interest.keywords).join("、"),
                 (key) => this.clearTopicScores(key),
             );
 

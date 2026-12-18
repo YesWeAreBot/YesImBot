@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { AgentCore } from "../src/agent/agent-core";
-import { TypeSafeEvaluator } from "../src/agent/typesafe";
+import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { prepareHistoryReset } from "../src/world/history-reset";
 import { loggingStub } from "./helpers/yesimbot";
 
@@ -154,12 +154,12 @@ for (const outcome of ["success", "failure"] as const)
         const f = fixture();
         f.core.receiveStimulus = f.receive;
         f.core.worldState.isBotMuted = () => false;
-        f.core.config.typesafe = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
+        f.core.config.systemOne = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
         const scheduled = vi.fn<() => void>();
         f.core.processStimulus = scheduled;
         let resolve!: (value: number) => void;
         let reject!: (error: Error) => void;
-        const evaluator = vi.spyOn(TypeSafeEvaluator.prototype, "evaluate").mockImplementation(
+        const evaluator = vi.spyOn(SystemOneEvaluator.prototype, "evaluate").mockImplementation(
             () =>
                 new Promise((r, j) => {
                     resolve = r;

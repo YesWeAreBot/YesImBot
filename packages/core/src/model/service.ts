@@ -12,7 +12,15 @@ import { YesImBotService } from "../shared/service";
 import { isNotEmpty } from "../shared/utils";
 import { BaseModel, formatModelIdentity } from "./base-model";
 import { ChatRequestOptions, IChatModel } from "./chat-model";
-import { CircuitBreakerPolicy, ContentFailureAction, ModelAbility, ModelDescriptor, ModelSwitchingStrategy, TaskType } from "./config";
+import {
+    eligibleForDynamicContext,
+    CircuitBreakerPolicy,
+    ContentFailureAction,
+    ModelAbility,
+    ModelDescriptor,
+    ModelSwitchingStrategy,
+    TaskType,
+} from "./config";
 import { ContextLimitResult } from "./context-limit";
 import { IEmbedModel } from "./embed-model";
 import { EvaluationModel } from "./evaluation-model";
@@ -156,7 +164,7 @@ export class ModelService extends YesImBotService<Config> {
 
             try {
                 const client = factory.createClient(providerConfig);
-                const instance = new ProviderInstance(this.ctx, providerConfig, client, this.logging, this.usageOwner);
+                const instance = new ProviderInstance(this.ctx, providerConfig, client, this.logging, this.usageOwner, this.config.dynamicContext);
                 this.providerInstances.set(instance.name, instance);
                 totalModels += providerConfig.models.length;
                 this.logger.debug(`提供商就绪 · ${providerId} · ${providerConfig.models.length} 个模型`);
@@ -360,6 +368,20 @@ export class ModelService extends YesImBotService<Config> {
         );
         const models = this.config.providers.map((p) => p.models.map((m) => ({ providerName: p.name, modelId: m.modelId }))).flat();
 
+        const eligible = this.config.providers.flatMap((p) =>
+            p.models
+                .filter((m) => eligibleForDynamicContext(p.type, m))
+                .map((m) => Schema.const({ providerName: p.name, modelId: m.modelId }).description(p.name + " / " + m.modelId)),
+        );
+        this.ctx.schema.set(
+            "modelService.dynamicContextModels",
+            Schema.union([
+                Schema.const({ providerName: "", modelId: "" }).description(
+                    eligible.length ? "请选择模型" : "请先配置支持原生工具的 DeepSeek Flash 或 Gemini 4 并重载",
+                ),
+                ...eligible,
+            ]).default({ providerName: "", modelId: "" }),
+        );
         const selectableModels = models
             .filter((m) => isNotEmpty(m.modelId) && isNotEmpty(m.providerName))
             .map((m) => {

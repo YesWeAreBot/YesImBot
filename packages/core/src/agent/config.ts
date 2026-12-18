@@ -42,7 +42,7 @@ export const ArousalConfigSchema: Schema<ArousalConfig> = Schema.object({
     debounceMs: Schema.number().default(1000).description("合并连续消息的等待时间（毫秒），收到新的有效触发后重新计时"),
 });
 
-export interface TypeSafeConfig {
+export interface SystemOneConfig {
     mode: "off" | "observe" | "adjust";
     evaluationModel: { providerName: string; modelId: string };
     timeoutMs: number;
@@ -66,7 +66,7 @@ export interface WillingnessConfig {
         durationSeconds: number;
         influence: number;
     };
-    typesafe?: TypeSafeConfig;
+    systemOne?: SystemOneConfig;
     base: {
         /** 收到普通文本消息的基础分。这是对话的基石 */
         text: Computed<number>;
@@ -147,7 +147,7 @@ const WillingnessConfigSchema: Schema<WillingnessConfig> = Schema.object({
     })
         .collapse()
         .description("对话参与保持（不强制回复，沿用回复控制规则）"),
-    typesafe: Schema.object({
+    systemOne: Schema.object({
         mode: Schema.union([
             Schema.const("off").description("关闭"),
             Schema.const("observe").description("仅记录判断结果"),

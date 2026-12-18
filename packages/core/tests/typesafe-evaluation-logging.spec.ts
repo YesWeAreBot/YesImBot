@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 
-import { TypeSafeEvaluator } from "../src/agent/typesafe";
+import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { loggingStub, stubCtx } from "./helpers/yesimbot";
 
 it.each([
@@ -14,10 +14,10 @@ it.each([
     const ctx = stubCtx({
         logging: loggingStub({ debug() {}, info: (message: string) => info.push(message), warn() {} }),
     });
-    const evaluator = new TypeSafeEvaluator(
+    const evaluator = new SystemOneEvaluator(
         ctx,
         {
-            typesafe: {
+            systemOne: {
                 mode,
                 evaluationModel: { providerName: "jev", modelId: "selected-model" },
                 timeoutMs: 1000,

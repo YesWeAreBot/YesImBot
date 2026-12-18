@@ -1,6 +1,6 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
-import { getProviderBaseURL, type ProviderConfig, type ModelConfig } from "../config";
+import { supportsDynamicContext, getProviderBaseURL, type ProviderConfig, type ModelConfig } from "../config";
 import { completed, inlineImage, partsOf, type Json, safeToolArguments, rejectUnknown } from "./shared";
 
 interface Interaction {
@@ -33,8 +33,8 @@ export function recordInteractionResult(name: string, status: string) {
 }
 export function experimentalModel(model: ModelConfig) {
     return (
-        (model.experimentProvider === "DeepSeek" && model.modelId === "deepseek-flash" && !!model.deferredTools?.some((x) => x.trim())) ||
-        (model.experimentProvider === "Google Gemini" && /^gemini-4(?:[.-]|$)/.test(model.modelId.replace(/^models\//, "")) && !!model.interactionUpdates)
+        supportsDynamicContext(model.experimentProvider, model.modelId) &&
+        (model.experimentProvider === "DeepSeek" ? !!model.deferredTools?.some((x) => x.trim()) : model.interactionUpdates === true)
     );
 }
 export function withExperimentalRequest<T>(model: ModelConfig, fn: () => T) {

@@ -35,7 +35,7 @@ const questions = {
     },
 } as const;
 
-export class TypeSafeEvaluator {
+export class SystemOneEvaluator {
     constructor(
         private readonly ctx: Context,
         private readonly config: Config,
@@ -47,7 +47,7 @@ export class TypeSafeEvaluator {
         signal: AbortSignal,
         onAnswers?: (answers: { addressed: number; interested: number; others: number }) => void,
     ): Promise<number | null> {
-        const config = this.config.typesafe!;
+        const config = this.config.systemOne!;
         const selected = config.evaluationModel;
         if (!selected?.providerName || !selected.modelId || signal.aborted) return null;
         const logger = this.ctx.yesimbot?.logging?.getLogger("[System One 接话判断]");
@@ -100,7 +100,7 @@ export class TypeSafeEvaluator {
         signal: AbortSignal,
         onAnswers?: (answers: { addressed: number; interested: number; others: number }) => void,
     ): Promise<number | null> {
-        const config = this.config.typesafe!;
+        const config = this.config.systemOne!;
         const selected = config.evaluationModel;
         const model = this.model.getEvaluationModel(selected.providerName, selected.modelId);
         if (!model) {

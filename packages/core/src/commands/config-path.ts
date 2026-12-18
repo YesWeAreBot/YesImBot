@@ -9,6 +9,7 @@ const blockedKeys = new Set(["__proto__", "prototype", "constructor"]);
 const modelReference = Schema.object({ providerName: Schema.string().required(), modelId: Schema.string().required() });
 const dynamicFallbacks: Record<string, Schema> = {
     "modelService.selectableModels": modelReference,
+    "modelService.dynamicContextModels": modelReference,
     "modelService.evaluationModels": modelReference,
     "modelService.availableGroups": Schema.string(),
     "toolService.backgroundEligibleTools": Schema.array(Schema.string()),

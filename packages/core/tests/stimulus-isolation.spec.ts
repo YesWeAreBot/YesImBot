@@ -37,7 +37,7 @@ async function fixture() {
         world.recordMessage = async () => {};
         world.isBotMuted = () => false;
         world.peekBotMuted = () => false;
-        const config = Config({ base: { text: 100 }, lifecycle: { probabilityThreshold: 0 }, typesafe: { mode: "off" } });
+        const config = Config({ base: { text: 100 }, lifecycle: { probabilityThreshold: 0 }, systemOne: { mode: "off" } });
         const core: any = new AgentCore(scope, config, {
             logging: ctx.yesimbot.logging,
             world,

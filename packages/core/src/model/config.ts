@@ -225,23 +225,51 @@ const NativeLMStudioModelConfigSchema = Schema.object({
     disableNativeToolCalling: Schema.boolean().default(true).hidden(),
 }).description("单个模型配置") as Schema<ModelConfig>;
 
-const flashSchema = Schema.object({
-    ...ModelConfigSchema.dict!,
-    deferredTools: Schema.array(Schema.string())
+export function supportsDynamicContext(type: ProviderType | undefined, id: string) {
+    return (type === "DeepSeek" && id === "deepseek-flash") || (type === "Google Gemini" && /^gemini-4(?:[.-]|$)/.test(id.replace(/^models\//, "")));
+}
+export function eligibleForDynamicContext(type: ProviderType | undefined, model: ModelConfig) {
+    return (
+        !!model?.modelId &&
+        supportsDynamicContext(type, model.modelId) &&
+        model.abilities?.includes(ModelAbility.Chat) &&
+        model.abilities.includes(ModelAbility.FunctionCalling) &&
+        !model.disableNativeToolCalling
+    );
+}
+export interface DynamicContextConfig {
+    enabled: boolean;
+    models: Array<{ model: ModelDescriptor; enabled: boolean }>;
+    deepseek?: { deferredTools: string[] };
+    gemini?: { continuationInstruction: string };
+}
+
+const dynamicContextSchema = Schema.object({
+    enabled: Schema.boolean().default(false).description("启用缓存友好的动态上下文管理。关闭后保留下方配置。"),
+    models: Schema.array(
+        Schema.object({
+            model: Schema.dynamic("modelService.dynamicContextModels").required().description("提供商 / 模型"),
+            enabled: Schema.boolean().default(false).description("启用"),
+        }),
+    )
+        .role("table")
         .default([])
-        .experimental()
-        .description(
-            "延迟加载的工具名（仅 deepseek-flash 原生工具模式，留空关闭）。启用后使用非流式 Responses API，每次决策最多追加两次工具搜索请求。发送和静默工具始终保留。",
-        ),
-}) as Schema<ModelConfig>;
-const geminiSchema = Schema.object({
-    ...ModelConfigSchema.dict!,
-    interactionUpdates: Schema.boolean()
-        .default(false)
-        .experimental()
-        .description("对话中途更新指令与工具（Gemini 4 原生工具模式）。使用非流式 Interactions API 并由 Google 保存交互，仅在本轮回复内续接。"),
-    continuationInstruction: Schema.string().role("textarea").default("").description("首次工具执行后的补充系统指令（仅限管理员填写的固定文本，不展开占位符）"),
-}) as Schema<ModelConfig>;
+        .description("仅对表中单独启用的模型生效。请使用原生工具调用。同一提供商和模型重复填写时停用该组合。"),
+    deepseek: Schema.object({
+        deferredTools: Schema.array(Schema.string())
+            .default([])
+            .experimental()
+            .description(
+                "延迟加载的工具名（仅 deepseek-flash 原生工具模式，留空关闭）。启用后使用非流式 Responses API，每次决策最多追加两次工具搜索请求。发送和静默工具始终保留。",
+            ),
+    }).description("DeepSeek · 延迟加载工具"),
+    gemini: Schema.object({
+        continuationInstruction: Schema.string().role("textarea").default("").description("首次工具执行后的补充系统指令。留空仅更新工具，不展开占位符。"),
+    }).description("Gemini 4 · 对话中途更新指令与工具。使用非流式 Interactions API，Google 会保存交互。插件仅在本轮回复内续接。"),
+})
+    .experimental()
+    .description("缓存友好的动态上下文管理");
+
 const PROVIDERS = {
     TypeSafe: { baseURL: "https://api.typesafe.ai/v1/", link: "https://typesafe.ai/" },
     OpenAI: { baseURL: "https://api.openai.com/v1/", link: "https://platform.openai.com/account/api-keys" },
@@ -373,15 +401,7 @@ export const ProviderConfigSchema: Schema<ProviderConfig> = Schema.intersect([
                     .description(`提供商的 API 密钥${PROVIDERS[type].link ? ` (获取地址 - ${PROVIDERS[type].link})` : ""}`),
                 proxy: Schema.string().description("代理地址"),
                 models: Schema.array(
-                    type === "DeepSeek"
-                        ? flashSchema
-                        : type === "Google Gemini"
-                          ? geminiSchema
-                          : type === "Anthropic"
-                            ? NativeAnthropicModelConfigSchema
-                            : type === "LM Studio"
-                              ? NativeLMStudioModelConfigSchema
-                              : ModelConfigSchema,
+                    type === "Anthropic" ? NativeAnthropicModelConfigSchema : type === "LM Studio" ? NativeLMStudioModelConfigSchema : ModelConfigSchema,
                 )
                     .required()
                     .description("模型列表"),
@@ -393,6 +413,7 @@ export const ProviderConfigSchema: Schema<ProviderConfig> = Schema.intersect([
     .description("提供商配置");
 
 export interface ModelServiceConfig {
+    dynamicContext?: DynamicContextConfig;
     providers: ProviderConfig[];
     modelGroups: Array<{ name: string; models: ModelDescriptor[]; strategy: ModelSwitchingStrategy }>;
     task: {
@@ -402,6 +423,7 @@ export interface ModelServiceConfig {
 }
 
 export const ModelServiceConfigSchema: Schema<ModelServiceConfig> = Schema.object({
+    dynamicContext: dynamicContextSchema,
     providers: Schema.array(ProviderConfigSchema).description("模型提供商，配置 API 地址、密钥和可用模型"),
     modelGroups: Schema.array(
         Schema.object({

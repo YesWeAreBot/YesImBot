@@ -71,7 +71,7 @@ describe("purpose-based configuration layout", () => {
         expect(groupFor("vision", "enableVision").fold).toBe(false);
         expect(groupFor("vision", "multiModalSystemTemplate").fold).toBe(false);
         expect(groupFor("tools", "nativeToolCalling").fold).toBe(false);
-        expect(groupFor("reply", "typesafe").fold).toBe(true);
+        expect(groupFor("reply", "systemOne").fold).toBe(true);
         expect(groupFor("memory", "l2_memory").fold).toBe(true);
         expect(groupFor("memory", "onebotHistory").id).toBe("l1");
         expect(groupFor("vision", "extra.core_util.vision").fold).toBe(true);
@@ -244,8 +244,8 @@ describe("purpose-based configuration layout", () => {
     });
 });
 it("labels settings without changing saved keys or third-party fields", () => {
-    expect(configFieldLabel(["typesafe"])).toBe("System One");
-    expect(configFieldLabel(["extra", "typesafe"])).toBe("typesafe");
+    expect(configFieldLabel(["systemOne"])).toBe("System One");
+    expect(configFieldLabel(["extra", "systemOne"])).toBe("systemOne");
     const layout = createConfigLayout(Config, dynamic(), {});
     expect(
         layout
@@ -253,4 +253,15 @@ it("labels settings without changing saved keys or third-party fields", () => {
             .find((g) => g.id === "history-cleanup")
             ?.entries.map((e) => e.path[0]),
     ).toContain("allowGlobalRetention");
+});
+
+it("keeps experimental settings together, off by default and without a legacy assessment key", () => {
+    const fields = collectConfigFields(Config);
+    expect(fields.typesafe).toBeUndefined();
+    expect(fields.systemOne).toBeDefined();
+    const policy = fields.dynamicContext as any;
+    expect(policy({})).toMatchObject({ enabled: false, models: [] });
+    expect(policy.dict.models.meta.role).toBe("table");
+    expect(policy.dict.deepseek.dict.deferredTools).toBeDefined();
+    expect(policy.dict.gemini.dict.continuationInstruction).toBeDefined();
 });

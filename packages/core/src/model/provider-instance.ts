@@ -5,7 +5,7 @@ import type { LoggerService } from "../logger";
 import { isNotEmpty } from "../shared/utils";
 import { BaseModel } from "./base-model";
 import { ChatModel, IChatModel } from "./chat-model";
-import { getProviderProtocol, ModelAbility, ModelConfig, ProviderConfig } from "./config";
+import { type DynamicContextConfig, eligibleForDynamicContext, getProviderProtocol, ModelAbility, ModelConfig, ProviderConfig } from "./config";
 import { ContextLimitResult, contextMetadataURL, parseContextLimit, readContextLimitMetadata } from "./context-limit";
 import { observeModelReportTransport } from "./conversation-capture";
 import { EmbedModel, IEmbedModel } from "./embed-model";
@@ -31,6 +31,7 @@ export class ProviderInstance {
         private readonly client: IProviderClient,
         private readonly logging: LoggerService,
         private readonly usageOwner?: UsageOwner,
+        private readonly dynamicContext?: DynamicContextConfig,
     ) {
         this.name = config.name;
         this.logger = logging.getLogger(`[提供商] [${this.name}]`);
@@ -85,8 +86,15 @@ export class ProviderInstance {
             return null;
         }
 
+        const policy = this.dynamicContext;
+        const rows = policy?.models?.filter((row) => row?.model?.providerName === this.name && row.model.modelId === modelId);
+        const selected = eligibleForDynamicContext(this.config.type, modelConfig) && policy?.enabled === true && rows?.length === 1 && rows[0].enabled === true;
+        const gemini = selected && this.config.type === "Google Gemini";
         const finalModelConfig: ModelConfig = {
             ...modelConfig,
+            deferredTools: selected && this.config.type === "DeepSeek" ? policy.deepseek?.deferredTools : undefined,
+            interactionUpdates: gemini,
+            continuationInstruction: gemini ? policy.gemini?.continuationInstruction : undefined,
             providerName: this.name,
             experimentProvider: this.config.type,
             providerProtocol: getProviderProtocol(this.config.type),

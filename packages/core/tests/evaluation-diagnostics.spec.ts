@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { TopicManager } from "../src/agent/topics";
-import { TypeSafeEvaluator } from "../src/agent/typesafe";
+import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { WillingnessManager } from "../src/agent/willing";
 import { loggingStub, stubCtx } from "./helpers/yesimbot";
 
@@ -31,10 +31,10 @@ it("reports TypeSafe request failures without disclosing exception payloads or c
             },
         }),
     };
-    const evaluator = new TypeSafeEvaluator(
+    const evaluator = new SystemOneEvaluator(
         f.ctx,
         {
-            typesafe: {
+            systemOne: {
                 mode: "adjust",
                 evaluationModel: { providerName: "provider", modelId: "model" },
                 timeoutMs: 1000,
@@ -84,10 +84,10 @@ it("explains a TypeSafe timeout even when the provider never settles", async () 
     try {
         const f = fixture();
         f.ctx.yesimbot.model = { getEvaluationModel: () => ({ evaluate: () => new Promise(() => {}) }) };
-        const evaluator = new TypeSafeEvaluator(
+        const evaluator = new SystemOneEvaluator(
             f.ctx,
             {
-                typesafe: {
+                systemOne: {
                     mode: "adjust",
                     evaluationModel: { providerName: "p", modelId: "m" },
                     timeoutMs: 10,

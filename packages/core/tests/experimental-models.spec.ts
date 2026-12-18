@@ -8,7 +8,13 @@ import { withInteractionCycle, recordInteractionResult, experimentalModel } from
 import { ProviderInstance } from "../src/model/provider-instance";
 import { loggingStub } from "./helpers/yesimbot";
 
-async function fixture(type: string, modelId: string, settings: object, responses: any[]) {
+async function fixture(
+    type: string,
+    modelId: string,
+    settings: Partial<import("../src/model/config").ModelConfig>,
+    responses: any[],
+    override?: import("../src/model/config").DynamicContextConfig,
+) {
     const seen: any[] = [];
     const server = createServer(async (req, res) => {
         let raw = "";
@@ -30,7 +36,19 @@ async function fixture(type: string, modelId: string, settings: object, response
         models: [{ modelId, abilities: [ModelAbility.Chat, ModelAbility.FunctionCalling, ModelAbility.Evaluation], ...settings }],
     });
     const client = ProviderFactoryRegistry.get(config.type)!.createClient(config);
-    const inst = new ProviderInstance({ yesimbot: {} } as any, config, client, loggingStub());
+    const inst = new ProviderInstance(
+        { yesimbot: {} } as any,
+        config,
+        client,
+        loggingStub(),
+        undefined,
+        override ?? {
+            enabled: true,
+            models: [{ model: { providerName: "test", modelId }, enabled: true }],
+            deepseek: { deferredTools: settings.deferredTools ?? [] },
+            gemini: { continuationInstruction: settings.continuationInstruction ?? "" },
+        },
+    );
     const ask = (names: string[]) =>
         inst.getChatModel(modelId)!.chat({
             requestPurpose: "主对话",
@@ -145,4 +163,28 @@ it("stops after two additional search requests", async () => {
     );
     await expect(f.ask(["send_message", "lookup"])).rejects.toThrow(/.+/);
     expect(f.seen).toHaveLength(3);
+});
+
+it.each(["DeepSeek", "Google Gemini"])("requires explicit unique provider/model consent for %s", async (type) => {
+    const modelId = type === "DeepSeek" ? "deepseek-flash" : "gemini-4-neon";
+    const model = { providerName: "test", modelId };
+    const row = { model, enabled: true };
+    const settings = { deferredTools: ["lookup"], interactionUpdates: true, continuationInstruction: "test" };
+    const policy = { enabled: false, models: [row], deepseek: settings, gemini: settings };
+    const f = await fixture(type, modelId, settings, [], policy);
+    const active = () => experimentalModel((f.inst.getChatModel(modelId) as any).config);
+    expect(active()).toBe(false);
+    policy.enabled = true;
+    for (const rows of [
+        [],
+        [row, row],
+        [{ ...row, enabled: false }],
+        [{ ...row, model: { ...model, providerName: "other" } }],
+        [{ ...row, model: { ...model, modelId: "other" } }],
+    ]) {
+        policy.models = rows;
+        expect(active()).toBe(false);
+    }
+    policy.models = [row];
+    expect(active()).toBe(true);
 });

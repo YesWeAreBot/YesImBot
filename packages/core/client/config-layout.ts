@@ -8,9 +8,10 @@ export interface FormSchema {
 }
 const fieldNames: Record<string, string> = {
     providers: "模型提供商",
+    dynamicContext: "缓存友好的动态上下文管理",
     modelGroups: "模型组",
     task: "任务分配",
-    typesafe: "System One",
+    systemOne: "System One",
     allowedChannels: "响应范围",
     prioritizeMentions: "优先处理 @ 消息",
     debounceMs: "消息合并窗口",
@@ -117,6 +118,7 @@ const definitions: CategoryDefinition[] = [
         [
             ["providers", "模型提供商", ["providers"]],
             ["model-groups", "模型组与任务分配", ["modelGroups", "task"]],
+            ["dynamic-context", "缓存友好的动态上下文管理", ["dynamicContext"]],
         ],
     ],
     [
@@ -139,7 +141,7 @@ const definitions: CategoryDefinition[] = [
                 ],
             ],
             ["willingness", "回复意愿与话题偏好", ["base", "attribute", "interest", "lifecycle", "topics"]],
-            ["typesafe", "System One 接话判断", ["typesafe"]],
+            ["systemOne", "System One 接话判断", ["systemOne"]],
             ["typing", "发送节奏与送达超时", []],
         ],
     ],

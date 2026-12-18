@@ -1,4 +1,5 @@
 import type { Config } from "../config/index";
+import { eligibleForDynamicContext } from "../model/config";
 
 type ReferenceIssue = { path: string; message: string; signature: string; detail?: string };
 
@@ -37,8 +38,21 @@ export function findBrokenModelReferences(config: Config): ReferenceIssue[] {
     for (const [task, name] of Object.entries(config.task ?? {})) {
         if (name && !groups.some((group) => group?.name === name)) add(`task.${task}`, "引用的模型组不存在", name);
     }
+    const seen = new Set<string>();
+    for (const [index, row] of (config.dynamicContext?.models ?? []).entries()) {
+        const path = `dynamicContext.models[${index}].model`;
+        check(path, row?.model);
+        if (!isModelReference(row?.model)) continue;
+        const ref = row.model;
+        const provider = providers.find((p) => p?.name === ref.providerName);
+        const model = provider?.models?.find((m) => m?.modelId === ref.modelId);
+        if (model && !eligibleForDynamicContext(provider?.type, model)) add(path, "该模型不支持动态上下文或未启用原生工具能力", ref);
+        const key = JSON.stringify([row.model.providerName, row.model.modelId]);
+        if (seen.has(key)) add(path, "重复的动态上下文模型", row.model);
+        seen.add(key);
+    }
     check("topics.model", config.topics?.model, true);
-    check("typesafe.evaluationModel", config.typesafe?.evaluationModel, true);
+    check("systemOne.evaluationModel", config.systemOne?.evaluationModel, true);
     check("extra.core_util.vision.model", config.extra?.core_util?.vision?.model, true);
     return issues;
 }
