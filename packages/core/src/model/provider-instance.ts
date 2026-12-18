@@ -12,6 +12,7 @@ import { EmbedModel, IEmbedModel } from "./embed-model";
 import { EvaluationModel } from "./evaluation-model";
 import { IProviderClient } from "./factories";
 import { createNativeFetch } from "./native-fetch";
+import { experimentalTransport } from "./native/experimental";
 import type { UsageOwner } from "./usage-owner";
 
 export class ProviderInstance {
@@ -44,7 +45,9 @@ export class ProviderInstance {
             this.fetch = ufetch as unknown as typeof globalThis.fetch;
         }
 
-        this.fetch = createNativeFetch(config, observeModelReportTransport(this.fetch));
+        const transport = observeModelReportTransport(this.fetch);
+        const ordinary = createNativeFetch(config, transport);
+        this.fetch = ["Google Gemini", "DeepSeek"].includes(config.type) ? experimentalTransport(config, transport, ordinary) : ordinary;
 
         // this.logger.info(`[初始化] 🔌 提供商实例已创建`);
     }
@@ -85,6 +88,7 @@ export class ProviderInstance {
         const finalModelConfig: ModelConfig = {
             ...modelConfig,
             providerName: this.name,
+            experimentProvider: this.config.type,
             providerProtocol: getProviderProtocol(this.config.type),
             statelessUserInput: this.config.type === "LM Studio",
             // These native endpoints cannot replay client-owned tool history; use JSON actions.

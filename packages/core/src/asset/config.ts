@@ -31,7 +31,7 @@ export const AssetServiceConfigSchema: Schema<AssetServiceConfig> = Schema.objec
 
     assetEndpoint: Schema.string().role("link").description("资源下载端点 URL（可选，通过 5 分钟签名链接访问）"),
 
-    maxFileSize: Schema.number().min(1).default(100).description("允许存储的单个文件的最大大小（MB）"),
+    maxFileSize: Schema.number().min(1).default(100).description("单个资源文件的大小上限（MB）"),
     downloadTimeout: Schema.number().min(1000).default(30000).description("下载外部资源的超时时间（毫秒）"),
 
     autoClear: Schema.object({
@@ -47,7 +47,7 @@ export const AssetServiceConfigSchema: Schema<AssetServiceConfig> = Schema.objec
             .default("data/assets/processed")
             .description("处理后图片的缓存存储路径"),
         //resizeEnabled: Schema.boolean().default(true).description("读取图片时是否启用动态缩放和压缩"),
-        targetSize: Schema.union([512, 768, 1024, 1536, 2048]).default(1024).description("图片处理后长边的目标最大像素") as Schema<number>,
+        targetSize: Schema.union([512, 768, 1024, 1536, 2048]).default(1024).description("图片缩放后的长边上限（像素）") as Schema<number>,
         maxSizeMB: Schema.number().min(0.5).max(10).default(3).description("处理后图片文件的最大体积（MB）"),
         gifProcessingStrategy: Schema.union(["firstFrame", "stitch"])
             .default("stitch")

@@ -119,7 +119,7 @@ it.each(["observe", "adjust"] as const)("records semantic results and applies th
     expect(record.calculation?.after).toBe(mode === "adjust" ? 18 : 12);
     t.core.queryDecision(t.session);
     expect(evaluations).toBe(1);
-    expect(t.logs.join("\n")).toContain(mode === "adjust" ? "TypeSafe 1.500（参与计分）" : "TypeSafe 1.500（仅观察）");
+    expect(t.logs.join("\n")).toContain(mode === "adjust" ? "System One 1.500（参与计分）" : "System One 1.500（仅观察）");
 });
 
 it("explains direct-message bypass without starting a semantic request", () => {

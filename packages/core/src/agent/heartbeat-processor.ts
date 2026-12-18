@@ -15,6 +15,7 @@ import { withConversationLog } from "../logger/conversation";
 import { isConversationReportEnabled, recordConversationReport } from "../logger/conversation-report";
 import { ChatModelSwitcher } from "../model";
 import { isRejectedFinishReason, type ValidationOptions } from "../model/chat-model";
+import { withInteractionCycle, recordInteractionResult } from "../model/native/experimental";
 import { withUsageScope } from "../model/usage";
 import { PromptService } from "../prompt";
 import { systemPromptRenderers } from "../prompt/model-prompt";
@@ -90,7 +91,7 @@ export class HeartbeatProcessor {
                 withConversationLog(current.session, turnId, () =>
                     withUsageScope(
                         { traceId: turnId, platform: current.session.platform, botId: current.session.selfId, target: current.session.channelId },
-                        () => this.runTracedCycle(turnId, current, onOutcome),
+                        () => withInteractionCycle(() => this.runTracedCycle(turnId, current, onOutcome)),
                     ),
                 );
             const memory = this.world?.l2_manager;
@@ -916,6 +917,7 @@ export class HeartbeatProcessor {
             const readOnly = this.isReadOnlyAction(action.function, session, action.params);
             if (!readOnly) sideEffectAttempted = true;
             const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
+            recordInteractionResult(action.function, result.status);
             assertReplyTurn();
             if (
                 action.function === "send_message" &&

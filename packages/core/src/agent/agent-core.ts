@@ -271,7 +271,7 @@ export class AgentCore extends YesImBotService<Config> {
                 const details: string[] = [];
                 if (useTypeSafe) {
                     const factor = multiplier?.toFixed(3) ?? "结果不可用";
-                    details.push(`TypeSafe ${factor}${config?.mode === "adjust" ? "（参与计分）" : "（仅观察）"}`);
+                    details.push(`System One ${factor}${config?.mode === "adjust" ? "（参与计分）" : "（仅观察）"}`);
                 }
                 if (useTopics) details.push(snapshot ? `话题倍率 ${snapshot.multiplier.toFixed(3)}` : "话题评估无结果");
                 this.logger.debug(`辅助评估结束 · ${details.join(" · ")}`);
@@ -310,7 +310,7 @@ export class AgentCore extends YesImBotService<Config> {
         const evaluation = config.typesafe?.evaluationModel;
         const topicModel = config.topics?.model;
         if (config.typesafe && config.typesafe.mode !== "off" && (!evaluation?.providerName || !evaluation.modelId))
-            this.logger.warn("TypeSafe 已启用，但未指定评估模型");
+            this.logger.warn("System One 已启用，但未指定评估模型");
         if (config.topics?.enabled && (!topicModel?.providerName || !topicModel.modelId)) this.logger.warn("话题评估已启用，但未指定评估模型");
         this.worldState = deps.world;
         this.modelService = deps.model;

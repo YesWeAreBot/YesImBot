@@ -53,6 +53,7 @@ class OpenAIFactory implements IProviderFactory {
         const baseURL = getProviderBaseURL(config);
         const client = createOpenAI(apiKey, baseURL);
         return {
+            evaluate: config.type === "OpenAI" ? (model) => ({ model, apiKey, baseURL, protocol: "openai-decisions" }) : undefined,
             chat: client.chat,
             embed: client.embed,
             image: client.image,
@@ -135,7 +136,7 @@ class GoogleGenerativeAIFactory implements IProviderFactory {
         const { apiKey } = config;
         const baseURL = getProviderBaseURL(config);
         const client = createGoogleGenerativeAI(apiKey, baseURL);
-        return { chat: client.chat, embed: client.embed, model: client.model };
+        return { evaluate: (model) => ({ model, apiKey, baseURL, protocol: "google-decisions" }), chat: client.chat, embed: client.embed, model: client.model };
     }
 }
 

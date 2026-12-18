@@ -1,4 +1,5 @@
 export interface EvaluationRequestOptions {
+    protocol?: "google-decisions" | "openai-decisions";
     baseURL: string;
     apiKey: string;
     model: string;
@@ -84,12 +85,14 @@ export async function requestSystemOne(
     request: { state: unknown; questions: Record<string, SystemOneWireQuestion> },
     transport: { signal?: AbortSignal; timeoutMs?: number; post?: EvaluationPost; fetch?: typeof globalThis.fetch } = {},
 ): Promise<unknown> {
-    const url = `${options.baseURL.replace(/\/+$/, "")}/systemone`;
+    const openai = options.protocol === "openai-decisions";
+    const google = options.protocol === "google-decisions";
+    const url = `${options.baseURL.replace(/\/+$/, "")}/${google || openai ? "decisions" : "systemone"}`;
     const body = { model: options.model, state: request.state, questions: request.questions };
     const timeoutSignal = transport.timeoutMs && transport.timeoutMs > 0 ? AbortSignal.timeout(transport.timeoutMs) : undefined;
     const signal = timeoutSignal && transport.signal ? AbortSignal.any([transport.signal, timeoutSignal]) : (timeoutSignal ?? transport.signal);
     const init: EvaluationPostOptions = {
-        headers: { Authorization: `Bearer ${options.apiKey}`, "Content-Type": "application/json" },
+        headers: { ...(google ? { "x-goog-api-key": options.apiKey } : { Authorization: `Bearer ${options.apiKey}` }), "Content-Type": "application/json" },
         signal,
         timeout: transport.timeoutMs,
         redirect: "error",
@@ -100,17 +103,53 @@ export async function requestSystemOne(
             const response = await (transport.fetch ?? globalThis.fetch)(endpoint, {
                 method: "POST",
                 headers: config.headers,
-                body: JSON.stringify(data),
+                body: JSON.stringify(
+                    openai
+                        ? {
+                              model: data.model,
+                              input: JSON.stringify(data.state),
+                              questions: Object.entries(data.questions).map(([name, q]) => {
+                                  if (q.type !== "noul") throw new Error("OpenAI 接话判断仅支持二元问题");
+                                  return { name, type: "predicate", instructions: [q.instructions, q.criteria ? JSON.stringify(q.criteria) : ""].join("\n") };
+                              }),
+                          }
+                        : google
+                          ? {
+                                model: data.model.replace(/^models\//, ""),
+                                input: typeof data.state === "string" ? data.state : JSON.stringify(data.state),
+                                questions: Object.fromEntries(
+                                    Object.entries(data.questions).map(([key, q]) => {
+                                        const c = q.criteria;
+                                        return [
+                                            key,
+                                            q.type === "noul" && c && !Array.isArray(c)
+                                                ? { ...q, criteria: { true_description: c.true, false_description: c.false } }
+                                                : q,
+                                        ];
+                                    }),
+                                ),
+                            }
+                          : data,
+                ),
                 signal: config.signal,
                 redirect: config.redirect,
             });
             if (!response.ok) {
                 await response.body?.cancel();
-                throw new Error(`TypeSafe request failed with status ${response.status}`);
+                throw new Error(`System One request failed with status ${response.status}`);
             }
             return response.json();
         });
     const response = await post(url, body, init);
+    if (openai && record(response) && Array.isArray(response.answers)) {
+        const answers: Record<string, unknown> = Object.create(null);
+        for (const answer of response.answers) {
+            if (!record(answer) || typeof answer.name !== "string" || answer.type !== "predicate" || answer.name in answers)
+                throw new Error("Invalid System One evaluation response");
+            answers[answer.name] = { type: "noul", noul: answer.probability };
+        }
+        return { ...response, answers };
+    }
     return response;
 }
 
@@ -127,7 +166,7 @@ export async function evaluateQuestions<Q extends EvaluationQuestions>(
         (response.model !== undefined && typeof response.model !== "string") ||
         !Object.entries(request.questions).every(([name, question]) => validAnswer(question, (response.answers as Record<string, unknown>)[name]))
     ) {
-        throw new Error("Invalid TypeSafe evaluation response");
+        throw new Error("Invalid System One evaluation response");
     }
     return { ...response, model: typeof response.model === "string" ? response.model : options.model } as unknown as EvaluationResult<Q>;
 }

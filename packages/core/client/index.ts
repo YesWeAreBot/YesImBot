@@ -1,7 +1,7 @@
 import { Schema, store } from "@koishijs/client";
 import { computed, defineComponent, h, ref, resolveComponent, shallowRef, watch } from "vue";
 
-import { createConfigLayout, readConfigEntry, writeConfigEntry } from "./config-layout";
+import { configFieldLabel, createConfigLayout, readConfigEntry, writeConfigEntry } from "./config-layout";
 import type { ConfigEntry, ConfigGroup } from "./config-layout";
 import { ModelGroups } from "./model-groups";
 import { SearchEngineSelection } from "./search-engine-selection";
@@ -129,7 +129,7 @@ export const PurposeConfig = defineComponent({
                 {
                     title: () => [
                         h("span", { class: "prefix" }, `${props.prefix ?? ""}${entry.path.slice(0, -1).join(".")}${entry.path.length > 1 ? "." : ""}`),
-                        h("span", entry.path.at(-1)),
+                        h("span", { title: entry.path.join(".") }, configFieldLabel(entry.path)),
                     ],
                 },
             );

@@ -1,7 +1,7 @@
 import { Schema } from "koishi";
 import { describe, expect, it } from "vitest";
 
-import { collectConfigFields, createConfigLayout, readConfigEntry, writeConfigEntry } from "../client/config-layout";
+import { configFieldLabel, collectConfigFields, createConfigLayout, readConfigEntry, writeConfigEntry } from "../client/config-layout";
 import { Config } from "../src/config/config";
 
 const dynamic = () => ({
@@ -242,4 +242,15 @@ describe("purpose-based configuration layout", () => {
         expect(restored.extra.unknown.keep).toBe("value");
         expect(restored).not.toHaveProperty("vision");
     });
+});
+it("labels settings without changing saved keys or third-party fields", () => {
+    expect(configFieldLabel(["typesafe"])).toBe("System One");
+    expect(configFieldLabel(["extra", "typesafe"])).toBe("typesafe");
+    const layout = createConfigLayout(Config, dynamic(), {});
+    expect(
+        layout
+            .flatMap((c) => c.groups)
+            .find((g) => g.id === "history-cleanup")
+            ?.entries.map((e) => e.path[0]),
+    ).toContain("allowGlobalRetention");
 });
