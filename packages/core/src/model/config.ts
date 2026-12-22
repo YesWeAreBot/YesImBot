@@ -2,6 +2,12 @@ import { Schema } from "koishi";
 
 import { ContextCapacityRow, ContextLimitConfig, contextCapacityRows, parseContextLimit } from "./context-limit";
 
+export function isModelReference(value: unknown): value is { providerName: string; modelId: string } {
+    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+    const ref = value as Record<string, unknown>;
+    return typeof ref.providerName === "string" && !!ref.providerName.trim() && typeof ref.modelId === "string" && !!ref.modelId.trim();
+}
+
 /** 模型切换策略 */
 export enum ModelSwitchingStrategy {
     Failover = "failover", // 故障转移 (默认)

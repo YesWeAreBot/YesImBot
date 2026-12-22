@@ -74,7 +74,6 @@ export class WillingnessManager {
     private lastDecayTimestamps: Map<string, number> = new Map();
     private decayParams: Map<string, { decayHalfLifeSeconds: number; probabilityThreshold: number }> = new Map();
     private participation = new Map<string, Required<Omit<ParticipationSnapshot, "active">>>();
-    private backgroundCredits = new Map<string, number>();
     private decayActive = false;
 
     constructor(ctx: Context, config: Config, logging: LoggerService) {
@@ -84,7 +83,6 @@ export class WillingnessManager {
 
         ctx.on("dispose", () => {
             this.stopDecayCycle();
-            this.backgroundCredits.clear();
         });
     }
 
@@ -169,7 +167,6 @@ export class WillingnessManager {
         const { decayHalfLifeSeconds, probabilityThreshold } = params;
         const baseFactor = Math.pow(0.5, 1 / decayHalfLifeSeconds);
         const lastMsgTime = this.lastMessageTimestamps.get(chatId) || 0;
-        let credit = this.backgroundCredits.get(chatId);
 
         // 限制最大步进循环数，超长静默直接按冷态幂次收敛
         const maxSteps = Math.min(elapsedSec, 3600);
@@ -188,11 +185,7 @@ export class WillingnessManager {
             currentScore = currentScore * effectiveFactor;
             if (currentScore < 0.01) {
                 currentScore = 0;
-                credit = undefined;
                 break;
-            }
-            if (credit !== undefined) {
-                credit = Math.min(currentScore, credit * effectiveFactor);
             }
         }
         if (elapsedSec > maxSteps && currentScore > 0) {
@@ -200,15 +193,10 @@ export class WillingnessManager {
             currentScore = currentScore * extraFactor;
             if (currentScore < 0.01) {
                 currentScore = 0;
-                credit = undefined;
-            } else if (credit !== undefined) {
-                credit = Math.min(currentScore, credit * extraFactor);
             }
         }
 
         this.willingnessScores.set(chatId, currentScore);
-        if (credit === undefined) this.backgroundCredits.delete(chatId);
-        else this.backgroundCredits.set(chatId, credit);
         this.lastDecayTimestamps.set(chatId, lastDecay + elapsedSec * 1000);
     }
 
@@ -397,7 +385,6 @@ export class WillingnessManager {
         this.lastDecayTimestamps.delete(chatId);
         this.decayParams.delete(chatId);
         this.participation.delete(chatId);
-        this.backgroundCredits.delete(chatId);
     }
 
     public getTrackedKeys(): string[] {
@@ -408,7 +395,6 @@ export class WillingnessManager {
                 ...this.lastDecayTimestamps.keys(),
                 ...this.decayParams.keys(),
                 ...this.participation.keys(),
-                ...this.backgroundCredits.keys(),
             ]),
         ];
     }
@@ -419,28 +405,11 @@ export class WillingnessManager {
         this.lastDecayTimestamps.clear();
         this.decayParams.clear();
         this.participation.clear();
-        this.backgroundCredits.clear();
     }
 
     public getCurrentWillingness(chatId: string): number {
         this._applyLazyDecay(chatId);
         return this.willingnessScores.get(chatId) || 0;
-    }
-
-    /** 后台任务只增加配置的意愿值，不重新计入原消息属性或参与加成。 */
-    public addBackgroundWillingness(session: Session, chatId: string, amount: number): { score: number; probability: number } {
-        const lifecycle = this._getResolvedConfig(session).lifecycle;
-        const { maxWillingness, probabilityThreshold, probabilityAmplifier } = lifecycle;
-        this._recordDecayParams(chatId, lifecycle, Date.now());
-        const gain = Number.isFinite(amount) && amount > 0 ? amount : 0;
-        const before = this.getCurrentWillingness(chatId);
-        const score = Math.max(0, Math.min(maxWillingness, before + gain));
-        this.willingnessScores.set(chatId, score);
-        const credit = Math.min(score, (this.backgroundCredits.get(chatId) ?? 0) + Math.max(0, score - before));
-        if (credit > 0) this.backgroundCredits.set(chatId, credit);
-        else this.backgroundCredits.delete(chatId);
-        const probability = score <= probabilityThreshold ? 0 : Math.max(0, Math.min(1, (score - probabilityThreshold) * probabilityAmplifier));
-        return { score, probability };
     }
 
     /** 返回参与状态的副本；到期查询不会清除或刷新状态。 */
@@ -467,15 +436,6 @@ export class WillingnessManager {
         continuationGain = 0,
     ): { decision: boolean; probability: number; roll: number; calculation: WillingnessCalculation; scoreKey?: string } {
         const currentScoreKey = topic?.currentScoreKey ?? chatId;
-        const credit = this.backgroundCredits.get(chatId) ?? 0;
-        this.backgroundCredits.delete(chatId);
-        if (credit > 0 && currentScoreKey !== chatId) {
-            const source = this.getCurrentWillingness(chatId);
-            const available = Math.min(credit, source);
-            const { maxWillingness } = this._getResolvedConfig(session).lifecycle;
-            this.willingnessScores.set(chatId, Math.max(0, source - available));
-            this.willingnessScores.set(currentScoreKey, Math.min(maxWillingness, this.getCurrentWillingness(currentScoreKey) + available));
-        }
         const now = Date.now();
         this._applyLazyDecay(currentScoreKey, now);
         this._recordDecayParams(currentScoreKey, this._getResolvedConfig(session).lifecycle, now);

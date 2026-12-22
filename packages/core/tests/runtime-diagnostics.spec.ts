@@ -103,3 +103,19 @@ it("request purpose stays local and cannot enter the provider request parameters
     const options = m.buildChatOptions({ messages: [], requestPurpose: "话题分析" });
     expect(options.requestPurpose).toBeUndefined();
 });
+
+it("preserves the startup queue identity and releases only discarded completions", () => {
+    const agent = Object.create(AgentCore.prototype);
+    const released: string[] = [];
+    agent.toolService = { background: { releaseCompletion: (_: unknown, id: string) => released.push(id) } };
+    const queue = ["a", "b", "a", "c"].map((payload) => ({ stimulus: { type: "background_task_completion", session: { channelId: payload }, payload } }));
+    agent.startupStimuli = queue;
+    agent.matchesHistory = (session: any) => session.channelId === "a";
+    agent.discardStartupStimuli({ channelId: "a" });
+    expect(agent.startupStimuli).toBe(queue);
+    expect(queue.map((x) => x.stimulus.payload)).toEqual(["b", "c"]);
+    expect(released).toEqual(["a", "a"]);
+    agent.discardStartupStimuli();
+    expect(released).toEqual(["a", "a", "b", "c"]);
+    expect(queue).toHaveLength(0);
+});

@@ -1,7 +1,6 @@
 import { GenerateTextResult } from "@xsai/generate-text";
 import { Context, Logger, Schema } from "koishi";
 
-import { isModelReference } from "../commands/config-check";
 import { Config } from "../config";
 import { ContextBudgetError } from "../contracts/context-budget";
 import type { LoggerService } from "../logger";
@@ -14,6 +13,7 @@ import { BaseModel, formatModelIdentity } from "./base-model";
 import { ChatRequestOptions, IChatModel } from "./chat-model";
 import {
     eligibleForDynamicContext,
+    isModelReference,
     CircuitBreakerPolicy,
     ContentFailureAction,
     ModelAbility,

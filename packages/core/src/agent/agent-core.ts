@@ -76,7 +76,7 @@ export class AgentCore extends YesImBotService<Config> {
     private readonly pendingAssessments = this.runtime.pendingAssessments;
     private stopped = false;
     private stimulusReady = false;
-    private startupStimuli = this.runtime.startupStimuli;
+    private readonly startupStimuli = this.runtime.startupStimuli;
     private readonly historyTargets = this.runtime.historyTargets;
     private readonly resetStimuli = this.runtime.resetStimuli;
     private readonly resettingHistory = this.runtime.resettingHistory;
@@ -553,7 +553,10 @@ export class AgentCore extends YesImBotService<Config> {
             }
             const generation = stimulus.historyGeneration ?? currentGeneration;
             if (this.historyResetting(stimulus.session)) {
-                this.resetStimuli.set(replyKey(this.replyTarget(stimulus.session)), { stimulus, ownerId, generation });
+                const key = replyKey(this.replyTarget(stimulus.session));
+                const old = this.resetStimuli.get(key)?.stimulus;
+                if (old && old.payload !== stimulus.payload) this.releaseDiscardedCompletion(old);
+                this.resetStimuli.set(key, { stimulus, ownerId, generation });
                 return;
             }
             if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation });
@@ -575,7 +578,7 @@ export class AgentCore extends YesImBotService<Config> {
         });
         this.ctx.on("dispose", () => {
             this.stopped = true;
-            this.startupStimuli.length = 0;
+            this.discardStartupStimuli();
         });
     }
 
@@ -631,6 +634,15 @@ export class AgentCore extends YesImBotService<Config> {
         return knownType === scope.type;
     }
 
+    private discardStartupStimuli(scope?: HistoryResetScope): void {
+        let kept = 0;
+        for (const pending of this.startupStimuli) {
+            if (scope && !this.matchesHistory(pending.stimulus.session, scope)) this.startupStimuli[kept++] = pending;
+            else this.releaseDiscardedCompletion(pending.stimulus);
+        }
+        this.startupStimuli.length = kept;
+    }
+
     private resetHistory(scope: HistoryResetScope): Promise<void> {
         const settling: Array<Promise<void>> = [];
         const all = "type" in scope && scope.type === "all";
@@ -648,7 +660,7 @@ export class AgentCore extends YesImBotService<Config> {
             ...topicKeys,
             ...willingKeys,
         ]);
-        this.startupStimuli = this.startupStimuli.filter(({ stimulus }) => !this.matchesHistory(stimulus.session, scope));
+        this.discardStartupStimuli(scope);
         this.scheduler.cancelMatching((stimulus) => this.matchesHistory(stimulus.session, scope), "history_cleared");
         const matchedChannelKeys = new Set<string>();
         for (const key of keys) {
@@ -684,8 +696,10 @@ export class AgentCore extends YesImBotService<Config> {
         for (const [key, pending] of this.resetStimuli) {
             if (this.historyResetting(pending.stimulus.session)) continue;
             this.resetStimuli.delete(key);
-            if (this.stopped || pending.generation !== this.stimulusGeneration(pending.stimulus) || !this.acceptsStimulus(pending.stimulus, pending.ownerId))
+            if (this.stopped || pending.generation !== this.stimulusGeneration(pending.stimulus) || !this.acceptsStimulus(pending.stimulus, pending.ownerId)) {
+                this.releaseDiscardedCompletion(pending.stimulus);
                 continue;
+            }
             if (this.stimulusReady) this.receiveStimulus(pending.stimulus);
             else this.startupStimuli.push(pending);
         }
@@ -738,8 +752,8 @@ export class AgentCore extends YesImBotService<Config> {
         this.stimulusReady = true;
         const pending = this.startupStimuli.splice(0);
         for (const { stimulus, ownerId, generation } of pending) {
-            if (this.stopped) break;
-            if (generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId)) this.receiveStimulus(stimulus);
+            if (!this.stopped && generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId)) this.receiveStimulus(stimulus);
+            else this.releaseDiscardedCompletion(stimulus);
         }
     }
 
@@ -943,8 +957,7 @@ export class AgentCore extends YesImBotService<Config> {
 
     public async stop(): Promise<void> {
         this.stopped = true;
-        for (const pending of this.startupStimuli) this.releaseDiscardedCompletion(pending.stimulus);
-        this.startupStimuli.length = 0;
+        this.discardStartupStimuli();
         for (const pending of this.resetStimuli.values()) this.releaseDiscardedCompletion(pending.stimulus);
         this.resetStimuli.clear();
         this.historyTargets.clear();

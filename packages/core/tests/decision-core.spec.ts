@@ -294,7 +294,7 @@ it("retains topic willingness across mentions and failed assessment", async () =
         chooseFocus: () => topic,
         assess: async () => undefined,
     };
-    t.core.willing.addBackgroundWillingness(t.session, topic.scoreKey, 80);
+    (t.core.willing as any).willingnessScores.set(topic.scoreKey, 80);
     t.core.willing.handlePostReply(t.session, topic.scoreKey);
     t.core.receiveStimulus({ type: "user_message", session: t.session });
     await new Promise((resolve) => setTimeout(resolve, 0));
@@ -320,7 +320,7 @@ it("keeps continuation source context separate while retaining topic score", asy
         chooseFocus: () => topic,
         assess: async () => topic,
     };
-    t.core.willing.addBackgroundWillingness(t.session, topic.scoreKey, 45);
+    (t.core.willing as any).willingnessScores.set(topic.scoreKey, 45);
     t.core.receiveStimulus({ type: "user_message", session: t.session });
     await nextTick();
     expect(t.decisions.latest(t.target)?.calculation?.before).toBe(45);
@@ -334,7 +334,7 @@ it("fallback preserves unrelated topic scores and disabled topics use the ordina
     t.core.topics = { noteMessage() {}, getCurrent: () => undefined, getTopics: () => topics, getFocus: () => topics[0], chooseFocus() {} };
     const key = JSON.stringify(["qq", "bot", "g"]);
     t.core.topicScores.set(key, new Set(topics.map((topic) => topic.scoreKey)));
-    for (const topic of topics) t.core.willing.addBackgroundWillingness(t.session, topic.scoreKey, 45);
+    for (const topic of topics) (t.core.willing as any).willingnessScores.set(topic.scoreKey, 45);
     t.session.stripped = { atSelf: true };
     t.core.receiveStimulus({ type: "user_message", session: t.session });
     expect(t.core.willing.getCurrentWillingness("topic-b")).toBe(45);
