@@ -239,3 +239,12 @@ it("rejects silence mixed with a real action before any side effect", async () =
     expect(f.requests).toHaveLength(2);
     expect(f.invoke).not.toHaveBeenCalled();
 });
+
+it.each(["length", "CONTENT-FILTER", "error", "max_tokens", "malformed_function_call"])(
+    "never dispatches a native plan terminated with %s",
+    async (finishReason) => {
+        const f = setup([{ finishReason, toolCalls: [call("send_message", { message: "discard" })] }]);
+        expect(await f.run()).toBe(false);
+        expect(f.invoke).not.toHaveBeenCalled();
+    },
+);

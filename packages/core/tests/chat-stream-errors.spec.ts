@@ -857,3 +857,16 @@ it("retains the upstream status separately from the stream HTTP status", async (
         context: { httpStatus: 429, retryAfterMs: 700, streamDiagnostics: { httpStatus: 200 } },
     });
 });
+
+it("does not let a later stop erase an earlier rejected finish", async () => {
+    const { model } = fixture(() => sse(frame({ content: "partial" }, "length") + frame({}, "stop") + done));
+    await expect(model.chat({ messages: [], singleStep: true, stream: true })).rejects.toMatchObject({ context: { finishReason: "length" } });
+});
+it.each([true, false])("rejects refusals accompanied by native calls (stream=%s)", async (stream) => {
+    const tool = { index: 0, id: "one", type: "function", function: { name: "lookup", arguments: "{}" } };
+    const message = { role: "assistant", refusal: "declined", tool_calls: [tool] };
+    const { model } = fixture(() =>
+        stream ? sse(frame(message, "tool_calls") + done) : Response.json({ choices: [{ message, finish_reason: "tool_calls" }] }),
+    );
+    await expect(model.chat({ messages: [], singleStep: true, stream })).rejects.toMatchObject({ context: { finishReason: "refusal" } });
+});

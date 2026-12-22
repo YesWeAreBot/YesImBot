@@ -79,12 +79,15 @@ it("folds the first request in the Koishi console and expands the model response
     const target = { platform: "onebot", selfId: "bot", channelId: "group" };
     withConversationReport(service.startConversationReport(target, "turn-1"), () => {
         recordConversationReport("model.request", { requestId: "request-1", payload: { system: "fixture-private-input" } });
+        recordConversationReport("model.retry_decision", { attempt: 2, httpStatus: 503, reason: "retry_after_limit", raw: "unexpected-private-request" });
         recordConversationReport("model.response", { requestId: "request-1", raw: "fixture-returned-output" });
     });
     const output = JSON.stringify(logger.debug.mock.calls);
     expect(output).toContain("……");
     expect(output).toContain("request-1");
     expect(output).toContain("fixture-returned-output");
+    expect(output).toContain("retry_after_limit");
+    expect(output).not.toContain("unexpected-private-request");
     expect(output).not.toContain("fixture-private-input");
     await service.stop();
 });

@@ -257,12 +257,7 @@ export class ChatModel extends BaseModel implements IChatModel {
             const choice = data.choices?.[0];
             if (!choice?.message) throw new Error("模型未返回有效回复");
             const message = choice.message;
-            if (isRejectedFinishReason(choice.finish_reason)) {
-                throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
-                    args: [`模型响应异常结束：${choice.finish_reason}`],
-                    context: { finishReason: normalizeFinishReason(choice.finish_reason) ?? choice.finish_reason },
-                });
-            }
+            assertValidFinish(choice.finish_reason, message.refusal);
             const calls = rawToolCalls(message.tool_calls ?? []);
             const step = {
                 text: message.content ?? "",
@@ -275,12 +270,7 @@ export class ChatModel extends BaseModel implements IChatModel {
             result = { ...step, messages: [message], steps: [step] } as GenerateTextResult;
         } else {
             result = await generateText(chatOptions);
-            if (isRejectedFinishReason(result.finishReason)) {
-                throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
-                    args: [`模型响应异常结束：${result.finishReason}`],
-                    context: { finishReason: normalizeFinishReason(result.finishReason) ?? result.finishReason },
-                });
-            }
+            assertValidFinish(result.finishReason);
         }
         if (isEmpty(result.text) && !result.toolCalls?.length) {
             throw new AppError(ErrorDefinitions.LLM.OUTPUT_EMPTY_CONTENT, {
@@ -449,12 +439,7 @@ export class ChatModel extends BaseModel implements IChatModel {
                 } finally {
                     reader.releaseLock();
                 }
-                if (isRejectedFinishReason(completion.finishReason)) {
-                    throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
-                        args: [`模型响应异常结束：${completion.finishReason}`],
-                        context: { finishReason: normalizeFinishReason(completion.finishReason) ?? completion.finishReason },
-                    });
-                }
+                assertValidFinish(completion.finishReason);
                 finalToolCalls = completion.rawCalls();
                 finalUsage = completion.usage;
                 finalFinishReason = completion.finishReason;
@@ -568,12 +553,7 @@ export class ChatModel extends BaseModel implements IChatModel {
             }
         }
 
-        if (isRejectedFinishReason(finalFinishReason)) {
-            throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
-                args: [`模型响应异常结束：${finalFinishReason}`],
-                context: { finishReason: normalizeFinishReason(finalFinishReason) ?? finalFinishReason },
-            });
-        }
+        assertValidFinish(finalFinishReason);
 
         return {
             steps: finalSteps as Array<CompletionStep<true>>,
@@ -670,7 +650,25 @@ export class ChatModel extends BaseModel implements IChatModel {
     }
 }
 
-const REJECTED_FINISH_REASONS = new Set(["length", "content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii", "refusal"]);
+const REJECTED_FINISH_REASONS = new Set([
+    "length",
+    "content_filter",
+    "safety",
+    "recitation",
+    "blocklist",
+    "prohibited_content",
+    "spii",
+    "refusal",
+    "error",
+    "failed",
+    "cancelled",
+    "canceled",
+    "incomplete",
+    "max_tokens",
+    "model_context_window_exceeded",
+    "malformed_function_call",
+    "unexpected_tool_call",
+]);
 
 export function normalizeFinishReason(reason: unknown): string | undefined {
     if (typeof reason !== "string") return undefined;
@@ -681,6 +679,17 @@ export function normalizeFinishReason(reason: unknown): string | undefined {
 export function isRejectedFinishReason(reason: unknown): boolean {
     const normalized = normalizeFinishReason(reason);
     return normalized !== undefined && REJECTED_FINISH_REASONS.has(normalized);
+}
+
+export function assertValidFinish(reason: unknown, refusal?: unknown): void {
+    const refused = typeof refusal === "string" && !!refusal.trim();
+    if (!refused && !isRejectedFinishReason(reason)) return;
+    const finishReason = refused ? "refusal" : normalizeFinishReason(reason);
+    throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
+        args: [`模型响应异常结束：${finishReason}`],
+        context: { finishReason },
+        ...(refused ? { cause: new Error(refusal) } : {}),
+    });
 }
 
 function rawToolCalls(calls: any[]): CompletionToolCall[] {
@@ -767,6 +776,7 @@ class StreamCompletion {
             } catch (error) {
                 throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, { args: ["模型返回无效 SSE 帧"], cause: error });
             }
+            assertValidFinish(choice?.finish_reason, choice?.delta?.refusal);
             if (choice?.finish_reason) this.finishReason = choice.finish_reason;
             if (typeof choice?.finish_reason === "string" && choice.finish_reason.length > 0) this.completed = true;
             if (choice?.delta?.yib_native_activity === true || choice?.delta?.tool_calls?.length) {
