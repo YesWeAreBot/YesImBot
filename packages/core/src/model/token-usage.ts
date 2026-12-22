@@ -48,3 +48,23 @@ export function normalizeUsage(value: any): TokenUsage {
         total: number(value.total_tokens, value.totalTokens) ?? (input !== null && out !== null ? input + out : null),
     };
 }
+
+/** A missing measure in any round makes that measure unknown for the whole request. */
+export function combineUsage(rounds: TokenUsage[]) {
+    const total = (key: keyof TokenUsage): number | undefined => {
+        if (!rounds.length) return;
+        let sum = 0;
+        for (const round of rounds) {
+            const count = round[key];
+            if (count === null) return;
+            sum += count;
+        }
+        return sum;
+    };
+    return {
+        prompt_tokens: total("in"),
+        completion_tokens: total("out"),
+        total_tokens: total("total"),
+        prompt_tokens_details: { cached_tokens: total("cr"), cache_write_tokens: total("cw") },
+    };
+}

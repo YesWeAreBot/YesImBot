@@ -6,6 +6,7 @@ import { afterEach, expect, it } from "vitest";
 
 import { beginContextSnapshot, captureContextSnapshot, getContextSnapshots } from "../src/model/context-snapshot";
 import { anthropicUsage } from "../src/model/native/anthropic";
+import { combineUsage } from "../src/model/token-usage";
 import { estimateTokens, getUsageLedger, normalizeUsage, observeUsageFetch, withUsageScope } from "../src/model/usage";
 import { prepareHistoryReset } from "../src/world/history-reset";
 
@@ -220,4 +221,13 @@ it("preserves split cache creation counts through the native adapter without dou
 });
 it("does not use a negative cache component to fabricate prompt totals", () => {
     expect(normalizeUsage({ prompt_cache_hit_tokens: 50, prompt_cache_miss_tokens: -1 }).in).toBeNull();
+});
+
+it("combines reported cache reads and preserves missing writes across tool search rounds", () => {
+    const usage = combineUsage([
+        normalizeUsage({ input_tokens: 8, output_tokens: 0, input_tokens_details: { cached_tokens: 3, cache_write_tokens: 1 } }),
+        normalizeUsage({ input_tokens: 5, output_tokens: 2, input_tokens_details: { cached_tokens: 2 } }),
+    ]);
+    expect(usage).toMatchObject({ prompt_tokens: 13, completion_tokens: 2, total_tokens: 15, prompt_tokens_details: { cached_tokens: 5 } });
+    expect(usage.prompt_tokens_details.cache_write_tokens).toBeUndefined();
 });

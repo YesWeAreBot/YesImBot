@@ -1,4 +1,4 @@
-import { normalizeUsage } from "../token-usage";
+import { combineUsage, normalizeUsage } from "../token-usage";
 import { choice, completed, inlineImage, Json, partsOf, rejectUnknown, safeToolArguments, toolData, toolId } from "./shared";
 
 function anthropicParts(content: unknown): Json[] {
@@ -105,13 +105,7 @@ export function anthropicRequest(body: Json): Json {
     return result;
 }
 export function anthropicUsage(value: Json = {}): Json {
-    const usage = normalizeUsage(value);
-    return {
-        prompt_tokens: usage.in ?? undefined,
-        completion_tokens: usage.out ?? undefined,
-        total_tokens: usage.total ?? undefined,
-        prompt_tokens_details: { cached_tokens: usage.cr ?? undefined, cache_write_tokens: usage.cw ?? undefined },
-    };
+    return combineUsage([normalizeUsage(value)]);
 }
 function finishReason(reason: string, toolBearing = false): string {
     if (toolBearing && reason !== "tool_use") throw new Error(`Anthropic 工具调用未正常完成，禁止执行: ${reason ?? "缺少结束原因"}`);

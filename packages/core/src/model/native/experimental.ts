@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import { supportsDynamicContext, getProviderBaseURL, type ProviderConfig, type ModelConfig } from "../config";
+import { combineUsage, normalizeUsage, type TokenUsage } from "../token-usage";
 import { completed, inlineImage, partsOf, type Json, safeToolArguments, rejectUnknown } from "./shared";
 
 interface Interaction {
@@ -84,7 +85,7 @@ async function deepseek(body: Json, model: ModelConfig, catalog: Json[], post: P
                 .join("\n"),
         };
     });
-    const usage = { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 };
+    const rounds: TokenUsage[] = [];
     const searches = new Set<string>();
     for (let round = 0; round <= 2; round++) {
         const response = await post({
@@ -101,9 +102,7 @@ async function deepseek(body: Json, model: ModelConfig, catalog: Json[], post: P
         const data = (await response.json()) as Json;
         if (data.status !== "completed" || !Array.isArray(data.output) || data.error || data.output.some((o: Json) => o.status && o.status !== "completed"))
             throw new Error("DeepSeek Responses 未完整结束");
-        usage.prompt_tokens += data.usage?.input_tokens ?? 0;
-        usage.completion_tokens += data.usage?.output_tokens ?? 0;
-        usage.total_tokens = usage.prompt_tokens + usage.completion_tokens;
+        rounds.push(normalizeUsage(data.usage));
         const calls = data.output.filter((o: Json) => o.type === "function_call");
         const queries = data.output.filter((o: Json) => o.type === "tool_search_call");
         if (!queries.length)
@@ -115,7 +114,7 @@ async function deepseek(body: Json, model: ModelConfig, catalog: Json[], post: P
                     .flatMap((o: Json) => o.content ?? [])
                     .map((p: Json) => p.text ?? "")
                     .join(""),
-                usage,
+                combineUsage(rounds),
             );
         if (round === 2 || calls.length || queries.length > 16) throw new Error("工具搜索超限或混合了尚未执行的函数调用");
         input.push(...data.output);
