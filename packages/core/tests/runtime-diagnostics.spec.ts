@@ -69,9 +69,8 @@ it("decision journal closes even if reply-control persistence fails during stop"
         activeTurnSettlements: new Map(),
         resettingHistory: new Set(),
         historyTargets: new Map(),
-        resetStimuli: new Map(),
+        bufferedStimuli: new Map(),
         pendingAssessments: new Map(),
-        startupStimuli: [],
         activeTurns: new Map(),
         activeDecisionIds: new Map(),
         topics: { dispose() {} },
@@ -109,13 +108,14 @@ it("preserves the startup queue identity and releases only discarded completions
     const released: string[] = [];
     agent.toolService = { background: { releaseCompletion: (_: unknown, id: string) => released.push(id) } };
     const queue = ["a", "b", "a", "c"].map((payload) => ({ stimulus: { type: "background_task_completion", session: { channelId: payload }, payload } }));
-    agent.startupStimuli = queue;
+    agent.bufferedStimuli = new Map(queue.map((entry) => [entry, entry]));
+    const original = agent.bufferedStimuli;
     agent.matchesHistory = (session: any) => session.channelId === "a";
-    agent.discardStartupStimuli({ channelId: "a" });
-    expect(agent.startupStimuli).toBe(queue);
-    expect(queue.map((x) => x.stimulus.payload)).toEqual(["b", "c"]);
+    agent.discardBufferedStimuli({ channelId: "a" });
+    expect(agent.bufferedStimuli).toBe(original);
+    expect([...original.values()].map((x) => x.stimulus.payload)).toEqual(["b", "c"]);
     expect(released).toEqual(["a", "a"]);
-    agent.discardStartupStimuli();
+    agent.discardBufferedStimuli();
     expect(released).toEqual(["a", "a", "b", "c"]);
-    expect(queue).toHaveLength(0);
+    expect(original.size).toBe(0);
 });

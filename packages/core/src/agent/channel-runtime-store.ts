@@ -27,9 +27,8 @@ export class ChannelRuntimeStore {
     public readonly activeTurns = new Map<string, AbortController>();
     public readonly activeTurnSettlements = new Map<string, Promise<void>>();
     public readonly pendingAssessments = new Map<string, PendingAssessmentEntry>();
-    public readonly startupStimuli: QueuedStimulusEntry[] = [];
+    public readonly bufferedStimuli = new Map<string | object, QueuedStimulusEntry>();
     public readonly historyTargets = new Map<string, HistoryTargetEntry>();
-    public readonly resetStimuli = new Map<string, QueuedStimulusEntry>();
     public readonly resettingHistory = new Set<HistoryResetScope>();
     public readonly continuationReads = new Map<string, Promise<void>>();
     public readonly continuationEpochs = new Map<string, object>();

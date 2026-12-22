@@ -76,9 +76,8 @@ export class AgentCore extends YesImBotService<Config> {
     private readonly pendingAssessments = this.runtime.pendingAssessments;
     private stopped = false;
     private stimulusReady = false;
-    private readonly startupStimuli = this.runtime.startupStimuli;
+    private readonly bufferedStimuli = this.runtime.bufferedStimuli;
     private readonly historyTargets = this.runtime.historyTargets;
-    private readonly resetStimuli = this.runtime.resetStimuli;
     private readonly resettingHistory = this.runtime.resettingHistory;
     private continuationReads = this.runtime.continuationReads;
     private continuationEpochs = this.runtime.continuationEpochs;
@@ -551,16 +550,26 @@ export class AgentCore extends YesImBotService<Config> {
                 this.releaseDiscardedCompletion(stimulus);
                 return;
             }
-            const generation = stimulus.historyGeneration ?? currentGeneration;
-            if (this.historyResetting(stimulus.session)) {
-                const key = replyKey(this.replyTarget(stimulus.session));
-                const old = this.resetStimuli.get(key)?.stimulus;
-                if (old && old.payload !== stimulus.payload) this.releaseDiscardedCompletion(old);
-                this.resetStimuli.set(key, { stimulus, ownerId, generation });
+            const resetting = this.historyResetting(stimulus.session);
+            if (this.stimulusReady && !resetting) return this.receiveStimulus(stimulus);
+            const entry = { stimulus, ownerId, generation: stimulus.historyGeneration ?? currentGeneration };
+            // Only ordinary messages coalesce during reset. Completion payloads are identity tokens.
+            const channel = replyKey(this.replyTarget(stimulus.session));
+            const key =
+                resetting && stimulus.type === "user_message"
+                    ? channel
+                    : stimulus.type === "background_task_completion" && stimulus.payload && typeof stimulus.payload === "object"
+                      ? stimulus.payload
+                      : entry;
+            if (this.bufferedStimuli.has(key)) {
+                if (typeof key !== "string") return;
+                this.bufferedStimuli.delete(key);
+            } else if (this.bufferedStimuli.size >= (this.config.pendingTriggerCapacity ?? 256)) {
+                this.releaseDiscardedCompletion(stimulus);
+                this.logger.warn(`触发暂存队列已满 · ${resetting ? "历史清理" : "启动"} · 会话 ${channel} · 跳过 ${stimulus.type}`);
                 return;
             }
-            if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation });
-            else this.receiveStimulus(stimulus);
+            this.bufferedStimuli.set(key, entry);
         });
         registerHistoryResetParticipant(ctx, {
             prepare: (scope) => {
@@ -571,14 +580,14 @@ export class AgentCore extends YesImBotService<Config> {
                     ready,
                     release: () => {
                         this.resettingHistory.delete(token);
-                        this.releaseResetStimuli();
+                        this.drainBufferedStimuli();
                     },
                 };
             },
         });
         this.ctx.on("dispose", () => {
             this.stopped = true;
-            this.discardStartupStimuli();
+            this.discardBufferedStimuli();
         });
     }
 
@@ -634,13 +643,12 @@ export class AgentCore extends YesImBotService<Config> {
         return knownType === scope.type;
     }
 
-    private discardStartupStimuli(scope?: HistoryResetScope): void {
-        let kept = 0;
-        for (const pending of this.startupStimuli) {
-            if (scope && !this.matchesHistory(pending.stimulus.session, scope)) this.startupStimuli[kept++] = pending;
-            else this.releaseDiscardedCompletion(pending.stimulus);
+    private discardBufferedStimuli(scope?: HistoryResetScope): void {
+        for (const [key, { stimulus }] of this.bufferedStimuli) {
+            if (scope && !this.matchesHistory(stimulus.session, scope)) continue;
+            this.bufferedStimuli.delete(key);
+            this.releaseDiscardedCompletion(stimulus);
         }
-        this.startupStimuli.length = kept;
     }
 
     private resetHistory(scope: HistoryResetScope): Promise<void> {
@@ -660,7 +668,7 @@ export class AgentCore extends YesImBotService<Config> {
             ...topicKeys,
             ...willingKeys,
         ]);
-        this.discardStartupStimuli(scope);
+        this.discardBufferedStimuli(scope);
         this.scheduler.cancelMatching((stimulus) => this.matchesHistory(stimulus.session, scope), "history_cleared");
         const matchedChannelKeys = new Set<string>();
         for (const key of keys) {
@@ -692,16 +700,13 @@ export class AgentCore extends YesImBotService<Config> {
         return Promise.allSettled(settling).then(() => {});
     }
 
-    private releaseResetStimuli(): void {
-        for (const [key, pending] of this.resetStimuli) {
-            if (this.historyResetting(pending.stimulus.session)) continue;
-            this.resetStimuli.delete(key);
-            if (this.stopped || pending.generation !== this.stimulusGeneration(pending.stimulus) || !this.acceptsStimulus(pending.stimulus, pending.ownerId)) {
-                this.releaseDiscardedCompletion(pending.stimulus);
-                continue;
-            }
-            if (this.stimulusReady) this.receiveStimulus(pending.stimulus);
-            else this.startupStimuli.push(pending);
+    private drainBufferedStimuli(): void {
+        if (!this.stimulusReady) return;
+        for (const [key, { stimulus, generation, ownerId }] of this.bufferedStimuli) {
+            if (this.historyResetting(stimulus.session)) continue;
+            this.bufferedStimuli.delete(key);
+            if (!this.stopped && generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId)) this.receiveStimulus(stimulus);
+            else this.releaseDiscardedCompletion(stimulus);
         }
     }
 
@@ -750,11 +755,7 @@ export class AgentCore extends YesImBotService<Config> {
 
         this.willing.startDecayCycle();
         this.stimulusReady = true;
-        const pending = this.startupStimuli.splice(0);
-        for (const { stimulus, ownerId, generation } of pending) {
-            if (!this.stopped && generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId)) this.receiveStimulus(stimulus);
-            else this.releaseDiscardedCompletion(stimulus);
-        }
+        this.drainBufferedStimuli();
     }
 
     private processStimulus(stimulus: TracedStimulus, assessmentMultiplier = 1, allowSchedule = true): void {
@@ -957,9 +958,7 @@ export class AgentCore extends YesImBotService<Config> {
 
     public async stop(): Promise<void> {
         this.stopped = true;
-        this.discardStartupStimuli();
-        for (const pending of this.resetStimuli.values()) this.releaseDiscardedCompletion(pending.stimulus);
-        this.resetStimuli.clear();
+        this.discardBufferedStimuli();
         this.historyTargets.clear();
         for (const channelCid of this.pendingAssessments.keys()) this.cancelAssessment(channelCid, false);
         this.activeTurns.forEach((controller) => controller.abort(new Error("插件已停止")));

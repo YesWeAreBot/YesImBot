@@ -264,6 +264,7 @@ export type AgentBehaviorConfig = ArousalConfig &
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
         deferredProcessingTime?: number;
+        pendingTriggerCapacity?: number;
         scheduledQueueCapacity?: number;
         deferredQueueCapacity?: number;
         deferredMaxWaitSeconds?: number;
@@ -278,6 +279,11 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
                 .default([...DEFAULT_BACKGROUND_TOOLS])
                 .description("允许后台执行的工具（取消勾选不影响普通调用）"),
             maxConcurrent: Schema.natural().min(1).max(32).default(4).description("同时执行的后台任务数上限"),
+            completionQueueCapacity: Schema.natural()
+                .min(1)
+                .max(1024)
+                .default(128)
+                .description("每个会话等待续接的后台结果数上限。满额时放弃新增续接，任务记录仍按保留上限管理。"),
             maxRetained: Schema.natural().min(1).max(1024).default(128).description("后台任务保留上限（含排队、运行和已完成的任务）"),
             timeoutMs: Schema.natural().min(1000).max(3600000).default(120000).description("后台任务超时（毫秒，含排队时间，工具自身超时更短时以较短者为准）"),
         })
@@ -299,6 +305,11 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         ])
             .default("skip")
             .description("正在回复时如何处理新消息"),
+        pendingTriggerCapacity: Schema.natural()
+            .min(1)
+            .max(4096)
+            .default(256)
+            .description("启动与历史清理期间共享的暂存触发数上限。清理期间同一会话仅保留最新普通消息，后台结果单独排队。满额时跳过新增触发。"),
         scheduledQueueCapacity: Schema.number()
             .min(1)
             .max(4096)

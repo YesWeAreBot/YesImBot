@@ -36,7 +36,7 @@ function setup() {
         activeTurnSettlements: new Map(),
         resettingHistory: new Set(),
         historyTargets: new Map(),
-        resetStimuli: new Map(),
+        bufferedStimuli: new Map(),
         config,
         stopped: false,
         decisions,

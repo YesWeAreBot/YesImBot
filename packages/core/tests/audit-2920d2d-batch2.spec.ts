@@ -419,7 +419,7 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
             topicScores: new Map(),
             continuationReads: new Map(),
             continuationEpochs: new Map(),
-            startupStimuli: [],
+            bufferedStimuli: new Map(),
             scheduler: { cancelMatching: vi.fn() },
             decisions: { update: vi.fn() },
             worldState: { l2_manager: { getChannelType: () => "guild" } },

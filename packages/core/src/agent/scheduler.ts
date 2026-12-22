@@ -235,7 +235,7 @@ export class StimulusScheduler {
         const queue = this.completionStimuli.get(stimulus.channelCid) ?? [];
         // Keep the original session, completion token and task IDs together.
         if (queue.some((queued) => queued.payload === stimulus.payload)) return;
-        if (queue.length >= (this.config.backgroundTools?.maxRetained ?? 128)) {
+        if (queue.length >= (this.config.backgroundTools?.completionQueueCapacity ?? 128)) {
             this.observe?.(stimulus, "cancelled", "background_queue_full");
             this.logger.warn(`后台续接队列已满 · 会话 ${stimulus.channelCid} · 请求 ${stimulus.payload?.requestId}`);
             return;

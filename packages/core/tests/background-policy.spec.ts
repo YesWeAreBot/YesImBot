@@ -7,7 +7,7 @@ import { loggingStub } from "./helpers/yesimbot";
 
 afterEach(() => vi.useRealTimers());
 
-function setup(strategy = "skip", holdCompletion = false) {
+function setup(strategy = "skip", holdCompletion = false, backgroundTools = {}) {
     vi.useFakeTimers();
     const calls: any[] = [];
     let release!: () => void;
@@ -26,7 +26,7 @@ function setup(strategy = "skip", holdCompletion = false) {
                 return task;
             },
         } as any,
-        { debounceMs: 10, prioritizeMentions: true, newMessageStrategy: strategy, deferredProcessingTime: 100 } as any,
+        { backgroundTools, debounceMs: 10, prioritizeMentions: true, newMessageStrategy: strategy, deferredProcessingTime: 100 } as any,
         async (stimulus: any) => {
             calls.push(stimulus);
             if (stimulus.id === "active") await active;
@@ -138,6 +138,7 @@ it("defaults background execution off and validates bounded configuration", () =
         allowedTools: ["web_search", "fetch_webpage", "get_image_description"],
         maxConcurrent: 4,
         maxRetained: 128,
+        completionQueueCapacity: 128,
         timeoutMs: 120000,
     });
     expect(() => AgentBehaviorConfigSchema({ backgroundTools: { completion: "stimulus", settlement: "task", willingness: { succeeded: 25 } } })).not.toThrow();
@@ -153,4 +154,16 @@ it("omits obsolete willingness inputs in the serialized configuration", () => {
         type: "any",
         meta: { role: "dynamic", extra: { name: "toolService.backgroundEligibleTools" } },
     });
+});
+
+it("limits per-channel completion backlog independently from task retention", async () => {
+    const f = setup("skip", false, { maxRetained: 10, completionQueueCapacity: 1 });
+    f.scheduler.schedule(stimulus("active"));
+    await vi.advanceTimersByTimeAsync(10);
+    f.scheduler.schedule(stimulus("first", "background_task_completion"));
+    f.scheduler.schedule(stimulus("overflow", "background_task_completion"));
+    f.release();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(f.calls.map((s) => s.id)).toEqual(["active", "first"]);
+    f.scheduler.dispose();
 });

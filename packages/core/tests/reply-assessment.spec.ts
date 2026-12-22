@@ -21,7 +21,7 @@ async function setup() {
         activeTurnSettlements: new Map(),
         resettingHistory: new Set(),
         historyTargets: new Map(),
-        resetStimuli: new Map(),
+        bufferedStimuli: new Map(),
         stopped: false,
         pendingAssessments: new Map(),
         // 构造注入后 AgentCore 通过 this.modelService 取接话评估模型。
