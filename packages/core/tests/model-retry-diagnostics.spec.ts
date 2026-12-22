@@ -1,5 +1,6 @@
 import { expect, it } from "vitest";
 
+import { ConversationReportRecorder, withConversationReport } from "../src/logger/conversation-report";
 import { ChatModel } from "../src/model/chat-model";
 import { ModelAbility } from "../src/model/config";
 import { ChatModelSwitcher } from "../src/model/service";
@@ -232,4 +233,37 @@ it("logs normalized input, output and cache counts including explicit zeroes", a
     }));
     await switcher.chat({ messages: [] });
     expect(visible.some((line) => line.includes("Tokens: 10 (输入: 10, 输出: 0, 缓存读: 5, 缓存写: 2)"))).toBe(true);
+});
+
+it("uses the same 503 retry decision in execution, logs and the conversation report", async () => {
+    const entries: unknown[] = [];
+    const recorder = new ConversationReportRecorder((_, entry) => entries.push(entry));
+    const trace = recorder.start({ platform: "test", selfId: "bot", channelId: "group" }, "retry");
+    let calls = 0;
+    const { switcher, visible } = setup(async () => {
+        if (++calls === 1) throw new AppError(ErrorDefinitions.LLM.PROVIDER_ERROR, { context: { httpStatus: 503, retryAfterMs: 625 } });
+        return success;
+    });
+    expect(await withConversationReport(trace, () => switcher.chat({ messages: [] }))).toBe(success);
+    expect(calls).toBe(2);
+    expect(visible.some((line) => line.includes("625ms"))).toBe(true);
+    expect(entries).toContainEqual(
+        expect.objectContaining({
+            kind: "model.retry_decision",
+            data: expect.objectContaining({ httpStatus: 503, attempt: 1, willRetry: true, delayMs: 625 }),
+        }),
+    );
+});
+it("fails over rather than retrying a 503 before Retry-After", async () => {
+    let calls = 0;
+    const { switcher } = setup(
+        async () => {
+            calls++;
+            throw new AppError(ErrorDefinitions.LLM.PROVIDER_ERROR, { context: { httpStatus: 503, retryAfterMs: 300001 } });
+        },
+        1,
+        async () => success,
+    );
+    expect(await switcher.chat({ messages: [] })).toBe(success);
+    expect(calls).toBe(1);
 });

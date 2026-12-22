@@ -468,6 +468,18 @@ function describePromptModel(groupName: string, members: readonly IChatModel[], 
     };
 }
 
+function decideRequestRetry(error: AppError | undefined, attempt: number, maxRetries: number) {
+    const status = error?.context?.httpStatus;
+    const permanent = typeof status === "number" && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
+    if (permanent || (error && ["invalid_input", "configuration", "permission_denied", "not_found", "conflict", "source_invalid"].includes(error.category)))
+        return { reason: "deterministic", message: "确定性请求错误，不重复发送相同请求" } as const;
+    if (attempt >= maxRetries) return { reason: "exhausted", message: "重试次数已耗尽" } as const;
+    const hint = status === 429 || status === 503 ? error?.context?.retryAfterMs : undefined;
+    if (typeof hint === "number" && hint > 300_000) return { reason: "retry_after_limit", message: "Retry-After 超过最大等待时间 300000ms" } as const;
+    const delayMs = Math.max(500 * (attempt + 1), typeof hint === "number" && Number.isFinite(hint) ? hint : 0);
+    return { reason: "retry", delayMs } as const;
+}
+
 type AttemptResult = { success: true; data: GenerateTextResult } | { success: false; error: Error; providerFailure?: boolean };
 
 class RequestExecutor {
@@ -726,30 +738,23 @@ class RequestExecutor {
                 attemptLogger.warn(
                     `本次尝试失败 | 错误码: ${appError?.code ?? "未知"} | HTTP: ${appError?.context?.httpStatus ?? "未知"} | 耗时: ${Date.now() - startedAt}ms | 错误: ${error.message}`,
                 );
-                const status = appError?.context?.httpStatus;
-                const deterministicStatus = typeof status === "number" && status >= 400 && status < 500 && ![408, 425, 429].includes(status);
-                const deterministicCategory =
-                    appError && ["invalid_input", "configuration", "permission_denied", "not_found", "conflict", "source_invalid"].includes(appError.category);
-                if (deterministicStatus || deterministicCategory) {
-                    attemptLogger.info("下一步: 放弃当前模型 | 确定性请求错误，不重复发送相同请求");
-                    return { success: false, error, providerFailure: false };
+                const decision = decideRequestRetry(appError, attempt, retryPolicy.maxRetries);
+                recordConversationReport("model.retry_decision", {
+                    provider: model.config.providerName,
+                    model: model.id,
+                    attempt: attempt + 1,
+                    code: appError?.code,
+                    httpStatus: appError?.context?.httpStatus,
+                    reason: decision.reason,
+                    willRetry: decision.reason === "retry",
+                    delayMs: decision.delayMs,
+                });
+                if (decision.reason !== "retry") {
+                    attemptLogger.info(`下一步: 放弃当前模型 | ${decision.message}`);
+                    return { success: false, error, providerFailure: decision.reason !== "deterministic" };
                 }
-                if (attempt >= retryPolicy.maxRetries) {
-                    attemptLogger.info("下一步: 放弃当前模型 | 重试次数已耗尽");
-                    return { success: false, error };
-                }
-
-                const retryAfterMs = appError?.context?.httpStatus === 429 ? appError.context.retryAfterMs : undefined;
-                if (typeof retryAfterMs === "number" && retryAfterMs > 300_000) {
-                    attemptLogger.info("下一步: 放弃当前模型 | Retry-After 超过最大等待时间 300000ms");
-                    return { success: false, error };
-                }
-                const delayMs = Math.max(
-                    500 * (attempt + 1),
-                    typeof retryAfterMs === "number" && Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : 0,
-                );
-                attemptLogger.info(`下一步: 重试当前模型 | 等待: ${delayMs}ms`);
-                await this.waitForRetry(delayMs, options.abortSignal);
+                attemptLogger.info(`下一步: 重试当前模型 | 等待: ${decision.delayMs}ms`);
+                await this.waitForRetry(decision.delayMs, options.abortSignal);
             } finally {
                 clearTimeout(firstTokenTimeoutId);
                 clearTimeout(timeoutId);

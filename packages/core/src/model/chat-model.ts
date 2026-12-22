@@ -620,6 +620,8 @@ export class ChatModel extends BaseModel implements IChatModel {
 
         // 1. 如果错误已经是我们自定义的 AppError，直接附加上下文并重新抛出
         if (error instanceof AppError) {
+            // A successful transport may still carry a failed upstream request.
+            if (error.context?.httpStatus !== undefined) delete context.httpStatus;
             error.addContext(context);
             throw error;
         }
