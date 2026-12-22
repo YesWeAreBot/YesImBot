@@ -28,7 +28,7 @@ function setup(chat: (options: any) => Promise<any>, maxRetries = 1, fallbackCha
         (_providerName, modelId) => (modelId === fallback?.id ? fallback : model),
         loggingStub(logger),
     );
-    return { switcher, logs, visible };
+    return { switcher, logs, visible, model };
 }
 const success = { text: "ok", usage: { prompt_tokens: 2, completion_tokens: 3, total_tokens: 5 }, finishReason: "stop" };
 function rateLimited(retryAfterMs: number) {
@@ -175,4 +175,52 @@ it("does not replay an actual HTTP 400 content-filtered transport response", asy
     expect(requests).toBe(1);
     expect(error.context.accumulatedErrors[0].error.context.httpStatus).toBe(400);
     expect(error.context.accumulatedErrors[0].error.message).toContain("1301");
+});
+
+it("cancels non-native fallback even when its client ignores cancellation", async () => {
+    const controller = new AbortController();
+    const reason = new Error("history cleared");
+    let attempts = 0;
+    const { switcher, model } = setup(async () => {
+        attempts++;
+        controller.abort(reason);
+        return new Promise(() => {});
+    });
+    model.config.disableNativeToolCalling = true;
+    await expect(switcher.chat({ messages: [], abortSignal: controller.signal, nativeToolCallingFallback: { messages: [] } })).rejects.toBe(reason);
+    expect(attempts).toBe(1);
+});
+
+it("fails over on a stalled client and suppresses late stream callbacks", async () => {
+    let late!: () => void;
+    let started = 0;
+    const { switcher, model } = setup(
+        async (options) => {
+            late = options.onStreamStart;
+            return new Promise(() => {});
+        },
+        0,
+        async () => success,
+    );
+    model.config = { ...model.config, timeoutPolicy: { totalTimeout: 0.025 } };
+    expect(
+        await switcher.chat({
+            messages: [],
+            onStreamStart: () => {
+                started++;
+            },
+        }),
+    ).toBe(success);
+    late();
+    expect(started).toBe(0);
+});
+
+it("rejects a successful result returned after cancellation", async () => {
+    const controller = new AbortController();
+    const reason = new Error("reset");
+    const { switcher } = setup(async () => {
+        controller.abort(reason);
+        return success;
+    });
+    await expect(switcher.chat({ messages: [], abortSignal: controller.signal })).rejects.toBe(reason);
 });

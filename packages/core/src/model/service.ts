@@ -468,6 +468,8 @@ function describePromptModel(groupName: string, members: readonly IChatModel[], 
     };
 }
 
+type AttemptResult = { success: true; data: GenerateTextResult } | { success: false; error: Error; providerFailure?: boolean };
+
 class RequestExecutor {
     private readonly logger: Logger;
     private attempts = 0;
@@ -498,41 +500,49 @@ class RequestExecutor {
                 this.logger.debug(`模型 ${formatModelIdentity({ ...model.config, modelId: model.id })} · 熔断或已有恢复探测 · 已跳过`);
                 continue;
             }
-            // Advance selection once, after atomic breaker admission and before any asynchronous model work.
-            onFirstAttempt?.(model);
-            onFirstAttempt = undefined;
-
-            // 执行单个模型的请求尝试（包含内部重试）
-            const modelOptions = model.config.disableNativeToolCalling && options.nativeToolCallingFallback ? options.nativeToolCallingFallback : options;
-            const originalMessages = JSON.parse(JSON.stringify(modelOptions.messages)) as ChatRequestOptions["messages"];
+            let result: AttemptResult;
             try {
+                // Advance selection once, after atomic breaker admission and before any asynchronous model work.
+                onFirstAttempt?.(model);
+                onFirstAttempt = undefined;
+
+                // 执行单个模型的请求尝试（包含内部重试）
+                const fallback = model.config.disableNativeToolCalling ? options.nativeToolCallingFallback : undefined;
+                const modelOptions = fallback
+                    ? {
+                          ...fallback,
+                          abortSignal:
+                              options.abortSignal && fallback.abortSignal
+                                  ? AbortSignal.any([options.abortSignal, fallback.abortSignal])
+                                  : (options.abortSignal ?? fallback.abortSignal),
+                      }
+                    : options;
+                const originalMessages = JSON.parse(JSON.stringify(modelOptions.messages)) as ChatRequestOptions["messages"];
                 for (const [index, message] of modelOptions.messages.entries()) {
                     const render = systemPromptRenderers.get(message);
                     if (!render) continue;
                     originalMessages[index].content = render(describePromptModel(this.groupName, groupMembers, model));
                 }
+                const sanitizedMessages = sanitizeCrossProtocolToolHistory(
+                    originalMessages as any[],
+                    model.config.providerProtocol ?? "chat-completions",
+                ) as ChatRequestOptions["messages"];
+                result = await this.tryRequestWithModel(model, modelOptions, sanitizedMessages);
+                options.abortSignal?.throwIfAborted();
             } catch (error) {
                 breaker?.release(generation!);
                 throw error;
             }
-            const sanitizedMessages = sanitizeCrossProtocolToolHistory(
-                originalMessages as any[],
-                model.config.providerProtocol ?? "chat-completions",
-            ) as ChatRequestOptions["messages"];
-            const result = await this.tryRequestWithModel(model, modelOptions, sanitizedMessages).catch((error) => {
-                breaker?.release(generation!);
-                throw error;
-            });
 
             // 如果成功，立即返回
-            if (result.success) {
+            if (result.success === true) {
                 breaker?.recordSuccess(generation!);
                 return result.data;
             } else {
                 // 如果失败，记录错误并继续尝试下一个模型（故障转移）
-                if ("providerFailure" in result && result.providerFailure === false) breaker?.release(generation!);
+                if (result.providerFailure === false) breaker?.release(generation!);
                 else breaker?.recordFailure(generation!);
-                this.accumulatedErrors.push({ providerName: model.config.providerName, modelId: model.id, error: (result as any).error });
+                this.accumulatedErrors.push({ providerName: model.config.providerName, modelId: model.id, error: result.error });
                 this.logger.info(`[故障转移] 模型 ${formatModelIdentity({ ...model.config, modelId: model.id })} 已放弃，检查下一个候选模型`);
             }
         }
@@ -549,6 +559,28 @@ class RequestExecutor {
                 accumulatedErrors: this.accumulatedErrors,
             },
         });
+    }
+
+    // Give cooperative clients one event-loop turn to attach stream diagnostics.
+    // A client ignoring AbortSignal must not hold the channel lock indefinitely.
+    private async invoke(model: IChatModel, options: ChatRequestOptions, signal: AbortSignal): Promise<GenerateTextResult> {
+        signal.throwIfAborted();
+        let pending: ReturnType<typeof setImmediate> | undefined;
+        let onAbort!: () => void;
+        const stopped = new Promise<never>((_, reject) => {
+            onAbort = () => {
+                pending = setImmediate(() => reject(signal.reason));
+            };
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        try {
+            const result = await Promise.race([model.chat(options), stopped]);
+            signal.throwIfAborted();
+            return result;
+        } finally {
+            signal.removeEventListener("abort", onAbort);
+            if (pending) clearImmediate(pending);
+        }
     }
 
     private async waitForRetry(delayMs: number, signal?: AbortSignal): Promise<void> {
@@ -571,7 +603,7 @@ class RequestExecutor {
         model: IChatModel,
         options: ChatRequestOptions,
         originalMessages: ChatRequestOptions["messages"],
-    ): Promise<{ success: true; data: GenerateTextResult } | { success: false; error: Error; providerFailure?: boolean }> {
+    ): Promise<AttemptResult> {
         const retryPolicy = model.config.retryPolicy ?? {
             maxRetries: 0,
             onContentFailure: ContentFailureAction.FailoverToNext,
@@ -613,7 +645,7 @@ class RequestExecutor {
 
             let streamStarted = false;
             options_copy.onStreamStart = () => {
-                if (streamStarted) return;
+                if (streamStarted || options_copy.abortSignal?.aborted) return;
                 streamStarted = true;
                 clearTimeout(firstTokenTimeoutId);
                 options.onStreamStart?.();
@@ -622,7 +654,7 @@ class RequestExecutor {
             try {
                 //attemptLogger.info("发送请求...");
                 this.attempts++;
-                const result = await model.chat(options_copy);
+                const result = await this.invoke(model, options_copy, options_copy.abortSignal);
                 clearTimeout(timeoutId);
                 clearTimeout(firstTokenTimeoutId);
                 attemptLogger.info(
@@ -633,6 +665,17 @@ class RequestExecutor {
                 clearTimeout(timeoutId);
                 clearTimeout(firstTokenTimeoutId);
                 options.abortSignal?.throwIfAborted();
+                const reason = controller.signal.reason;
+                error =
+                    controller.signal.aborted && !(error instanceof AppError && error.code === ErrorDefinitions.LLM.TIMEOUT.code)
+                        ? new AppError(ErrorDefinitions.LLM.TIMEOUT, {
+                              args: [reason.duration],
+                              cause: reason,
+                              context: { timeoutSeconds: reason.duration, model: model.id },
+                          })
+                        : error instanceof Error
+                          ? error
+                          : new Error("模型请求抛出非 Error 异常", { cause: error });
                 // Local capacity rejection is candidate-specific, not a provider outage.
                 if (error instanceof ContextBudgetError) {
                     attemptLogger.info("上下文超过当前模型容量，直接尝试下一个候选模型");
