@@ -1,3 +1,4 @@
+import { normalizeUsage } from "../token-usage";
 import { choice, completed, inlineImage, Json, partsOf, rejectUnknown, safeToolArguments, toolData, toolId } from "./shared";
 
 function anthropicParts(content: unknown): Json[] {
@@ -104,13 +105,12 @@ export function anthropicRequest(body: Json): Json {
     return result;
 }
 export function anthropicUsage(value: Json = {}): Json {
-    const input =
-        value.input_tokens !== undefined ? value.input_tokens + (value.cache_read_input_tokens ?? 0) + (value.cache_creation_input_tokens ?? 0) : undefined;
+    const usage = normalizeUsage(value);
     return {
-        prompt_tokens: input,
-        completion_tokens: value.output_tokens,
-        total_tokens: input !== undefined && value.output_tokens !== undefined ? input + value.output_tokens : undefined,
-        prompt_tokens_details: { cached_tokens: value.cache_read_input_tokens, cache_write_tokens: value.cache_creation_input_tokens },
+        prompt_tokens: usage.in ?? undefined,
+        completion_tokens: usage.out ?? undefined,
+        total_tokens: usage.total ?? undefined,
+        prompt_tokens_details: { cached_tokens: usage.cr ?? undefined, cache_write_tokens: usage.cw ?? undefined },
     };
 }
 function finishReason(reason: string, toolBearing = false): string {

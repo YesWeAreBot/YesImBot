@@ -27,7 +27,7 @@ import { EvaluationModel } from "./evaluation-model";
 import { ProviderFactoryRegistry } from "./factories";
 import { sanitizeCrossProtocolToolHistory } from "./native/shared";
 import { ProviderInstance } from "./provider-instance";
-import { getUsageLedger, UsageScope, withUsageScope } from "./usage";
+import { getUsageLedger, normalizeUsage, UsageScope, withUsageScope } from "./usage";
 import { bindUsageOwner } from "./usage-owner";
 
 const withoutImages = (request: ChatRequestOptions): ChatRequestOptions => ({
@@ -657,8 +657,9 @@ class RequestExecutor {
                 const result = await this.invoke(model, options_copy, options_copy.abortSignal);
                 clearTimeout(timeoutId);
                 clearTimeout(firstTokenTimeoutId);
+                const usage = normalizeUsage(result.usage);
                 attemptLogger.info(
-                    `模型请求成功 | 耗时: ${Date.now() - startedAt}ms | Tokens: ${result.usage?.total_tokens ?? "未知"} (输入: ${result.usage?.prompt_tokens ?? "未知"}, 输出: ${result.usage?.completion_tokens ?? "未知"}) | 结束原因: ${result.finishReason ?? "未知"}`,
+                    `模型请求成功 | 耗时: ${Date.now() - startedAt}ms | Tokens: ${usage.total ?? "未知"} (输入: ${usage.in ?? "未知"}, 输出: ${usage.out ?? "未知"}, 缓存读: ${usage.cr ?? "未知"}, 缓存写: ${usage.cw ?? "未知"}) | 结束原因: ${result.finishReason ?? "未知"}`,
                 );
                 return { success: true, data: result };
             } catch (error) {

@@ -224,3 +224,12 @@ it("rejects a successful result returned after cancellation", async () => {
     });
     await expect(switcher.chat({ messages: [], abortSignal: controller.signal })).rejects.toBe(reason);
 });
+
+it("logs normalized input, output and cache counts including explicit zeroes", async () => {
+    const { switcher, visible } = setup(async () => ({
+        ...success,
+        usage: { input_tokens: 3, output_tokens: 0, cache_read_input_tokens: 5, cache_creation_input_tokens: 2 },
+    }));
+    await switcher.chat({ messages: [] });
+    expect(visible.some((line) => line.includes("Tokens: 10 (输入: 10, 输出: 0, 缓存读: 5, 缓存写: 2)"))).toBe(true);
+});

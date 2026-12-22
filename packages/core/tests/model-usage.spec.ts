@@ -5,6 +5,7 @@ import path from "node:path";
 import { afterEach, expect, it } from "vitest";
 
 import { beginContextSnapshot, captureContextSnapshot, getContextSnapshots } from "../src/model/context-snapshot";
+import { anthropicUsage } from "../src/model/native/anthropic";
 import { estimateTokens, getUsageLedger, normalizeUsage, observeUsageFetch, withUsageScope } from "../src/model/usage";
 import { prepareHistoryReset } from "../src/world/history-reset";
 
@@ -204,4 +205,19 @@ it("purges scoped snapshots and fences an already pending snapshot", async () =>
     expect(getContextSnapshots(ctx).map(({ target }) => target)).toEqual(["second"]);
     captureContextSnapshot(ctx, first, { messages: [] }, "test");
     expect(getContextSnapshots(ctx)).toHaveLength(2);
+});
+
+it("preserves split cache creation counts through the native adapter without double counting", () => {
+    const usage = {
+        input_tokens: 2,
+        output_tokens: 1,
+        cache_read_input_tokens: 5,
+        cache_creation: { ephemeral_5m_input_tokens: 3, ephemeral_1h_input_tokens: 4 },
+    };
+    expect(normalizeUsage(anthropicUsage(usage))).toEqual({ in: 14, out: 1, cr: 5, cw: 7, total: 15 });
+    expect(normalizeUsage(anthropicUsage({ ...usage, cache_creation_input_tokens: 7 }))).toEqual(normalizeUsage(usage));
+    expect(normalizeUsage(anthropicUsage({}))).toEqual({ in: null, out: null, cr: null, cw: null, total: null });
+});
+it("does not use a negative cache component to fabricate prompt totals", () => {
+    expect(normalizeUsage({ prompt_cache_hit_tokens: 50, prompt_cache_miss_tokens: -1 }).in).toBeNull();
 });
