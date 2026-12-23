@@ -12,6 +12,34 @@
 | 工具与任务   | 原生工具调用、动作纠正、单轮执行次数、后台任务、超时与重试、扩展工具开关                       | `nativeToolCalling`、`nativeToolCorrectionRetries`、`streamAction`、`heartbeat`、`backgroundTools`、`advanced`、`extra` 中其余扩展设置                                                                                                                                                         |
 | 存储与维护   | 文件存储与下载、资源清理、历史保留、日志、错误上报、决策记录                                   | `storagePath`、`driver`、`assetEndpoint`、`maxFileSize`、`downloadTimeout`、`recoveryEnabled`、`autoClear`、`logLengthLimit`、`dataRetentionDays`、`cleanupIntervalSec`、`logging`、`errorReporting`、`decisionRecording`                                                                      |
 
+## 忙时消息处理与会话续接
+
+在「对话与回复」里选择 `newMessageStrategy`。它只处理机器人正在执行任务时收到、且已通过回复判断的用户触发。每个会话最多保留一个待处理触发，通常以最新一条为准；开启 `prioritizeMentions` 后，普通消息不会挤掉已排队的明确 @。这不会中断正在生成或发送的回复，也不需要额外的判断模型。
+
+- `skip`（默认）：只保留历史，不排队。填写 `busyFollowUp` 也不会开启续接。
+- `immediate`：当前任务结束后，按 `debounceMs` 合并，接受新触发时重新计时。合并期间暂缓定时任务和后台结果，不另外限制等待会话数和时长。
+- `deferred`：当前任务结束后等待 `deferredProcessingTime`（默认 10000 毫秒），通过会话限制的用户来信会重新计时。期间允许定时任务和后台结果先执行，最多等待 `deferredQueueCapacity` 个会话（默认 64），每个触发最多等 `deferredMaxWaitSeconds` 秒（默认 180）。
+
+**混合示例**：群里其他人持续聊天时，不希望普通闲聊一直推迟续接，但仍允许后台工具先返回结果：
+
+```yaml
+newMessageStrategy: deferred
+busyFollowUp:
+    delayMs: 1500
+    resetOn: eligible
+    priority: background
+    maxWaitSeconds: 90
+    capacity: 32
+```
+
+`busyFollowUp` 各项均可省略，未填项继承预设，不改变空闲时的消息合并窗口。
+
+- `delayMs`：任务结束后的等待毫秒数。显式填 `0` 不额外等待；旧字段 `deferredProcessingTime: 0` 仍按原行为回退到 10 秒。
+- `resetOn`：`eligible` 仅在接受新触发时重计，`any` 也会因未触发回复的用户来信重计，`none` 固定窗口，即使换了触发也不延长。
+- `priority`：`user` 按普通防抖处理，窗口内暂缓定时任务和后台结果；`background` 在等待期间仍视为忙碌，允许它们先执行。窗口到期时如果已有任务在执行，会等它结束再续接，同一会话不会并发回复。
+- `maxWaitSeconds`：从接受触发开始计时，包含当前任务的剩余时间。换成新触发才重新计算这个期限，单纯重置窗口不会续期。到期放弃本次续接，不强制发送。
+- `capacity`：同时等待的会话数上限。满额时不接收新会话的续接，已有会话仍可以替换触发。
+
 ## 图片设置
 
 先在“模型与连接”的提供商中登记模型，并勾选该模型支持的视觉能力。模型能力描述该模型可以做什么；“视觉与图片”决定聊天时是否附图、如何处理图片。

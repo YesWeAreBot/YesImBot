@@ -5,6 +5,7 @@ import { withConversationLog } from "../logger/conversation";
 import { withConversationReport } from "../logger/conversation-report";
 import { AppError, ErrorDefinitions, handleError } from "../shared/errors";
 import { AgentStimulus } from "../world";
+import { BusyFollowUp, followUpPolicy } from "./busy-follow-up";
 import { AgentBehaviorConfig } from "./config";
 import { isBotMention } from "./mention";
 
@@ -19,14 +20,11 @@ export class StimulusScheduler {
     private readonly logger: Logger;
     private readonly runningTasks = new Set<string>();
     private readonly debouncedReplyTasks = new Map<string, WithDispose<(entry: { stimulus: AgentStimulus<any>; stack?: string }) => void>>();
-    private readonly skippedStimulus = new Map<string, AgentStimulus<any>>();
-    private readonly deferredExpiry = new Map<string, NodeJS.Timeout>();
-    private readonly deferredTimers = new Map<string, NodeJS.Timeout>();
+    private readonly followUps = new Map<string, BusyFollowUp>();
     private readonly pendingStimuli = new Map<string, AgentStimulus<any>>();
     private readonly preferCompletion = new Set<string>();
     private readonly scheduledStimuli = new Map<string, Array<AgentStimulus<any>>>();
     private readonly completionStimuli = new Map<string, Array<AgentStimulus<any>>>();
-    private readonly deferredReady = new Set<string>();
     private disposed = false;
 
     constructor(
@@ -40,7 +38,8 @@ export class StimulusScheduler {
     }
 
     public isBusy(channelKey: string): boolean {
-        return this.runningTasks.has(channelKey) || this.deferredTimers.has(channelKey);
+        const slot = this.followUps.get(channelKey);
+        return this.runningTasks.has(channelKey) || (slot?.policy.priority === "background" && slot.waiting);
     }
 
     public schedule(stimulus: AgentStimulus<any>): void {
@@ -80,7 +79,7 @@ export class StimulusScheduler {
 
         if (this.runningTasks.has(channelKey)) {
             if (type === "user_message") {
-                this.handleBusyChannel(stimulus);
+                this.queueFollowUp(stimulus);
             } else {
                 this.observe?.(stimulus, "skipped", "busy");
                 this.logger.debug(`调度 · 回复正在执行 · 跳过事件 ${type}`);
@@ -88,24 +87,19 @@ export class StimulusScheduler {
             return;
         }
 
-        if (this.deferredTimers.has(channelKey)) {
-            if (type === "user_message") {
-                if (this.replaceSkipped(stimulus)) {
-                    this.observe?.(stimulus, "deferred", "busy");
-                    this.logger.debug("调度 · 等待安静期 · 已更新待处理消息");
-                } else this.logger.debug("调度 · 等待安静期 · 保留已排队的 @ 消息");
-                this.setupDeferredTimer(channelKey);
-                return;
-            }
-            // 系统任务优先执行，积压消息在它结束后重新等待安静期。
-            clearTimeout(this.deferredTimers.get(channelKey));
-            this.deferredTimers.delete(channelKey);
+        const slot = this.followUps.get(channelKey);
+        if (slot?.waiting && type === "user_message") {
+            this.queueFollowUp(stimulus);
+            return;
         }
-
-        if (type === "user_message") {
-            const skipped = this.skippedStimulus.get(channelKey);
-            if (skipped && skipped !== stimulus) this.observe?.(skipped, "cancelled", "debounce_replaced");
-            this.removeWaiting(channelKey);
+        if (slot) {
+            // 普通防抖允许系统事件替换用户触发；安静期则让系统事件先行，结束后恢复。
+            if (slot.policy.priority === "user" || type === "user_message") {
+                this.observe?.(slot.stimulus, "cancelled", "debounce_replaced");
+                this.removeFollowUp(channelKey);
+            } else {
+                slot.pause();
+            }
         }
 
         this.debounceTrigger(channelKey, stimulus);
@@ -137,7 +131,7 @@ export class StimulusScheduler {
     public cancelMatching(matches: (stimulus: AgentStimulus<any>) => boolean, reason: string): void {
         const queued = [
             ...this.pendingStimuli.values(),
-            ...this.skippedStimulus.values(),
+            ...Array.from(this.followUps.values(), (slot) => slot.stimulus),
             ...[...this.completionStimuli.values()].flat(),
             ...[...this.scheduledStimuli.values()].flat(),
         ];
@@ -146,7 +140,7 @@ export class StimulusScheduler {
 
     public cancel(channelKey: string, reason = "reply_suppressed"): void {
         const pending = this.pendingStimuli.get(channelKey);
-        const skipped = this.skippedStimulus.get(channelKey);
+        const skipped = this.followUps.get(channelKey)?.stimulus;
         if (pending) this.observe?.(pending, "cancelled", reason);
         if (skipped) this.observe?.(skipped, "cancelled", reason);
         for (const scheduled of this.scheduledStimuli.get(channelKey) ?? []) {
@@ -157,14 +151,10 @@ export class StimulusScheduler {
         this.scheduledStimuli.delete(channelKey);
         for (const completion of this.completionStimuli.get(channelKey) ?? []) this.observe?.(completion, "cancelled", reason);
         this.completionStimuli.delete(channelKey);
-        this.deferredReady.delete(channelKey);
         this.pendingStimuli.delete(channelKey);
         this.debouncedReplyTasks.get(channelKey)?.dispose();
         this.debouncedReplyTasks.delete(channelKey);
-        this.removeWaiting(channelKey);
-        const timer = this.deferredTimers.get(channelKey);
-        if (timer) clearTimeout(timer);
-        this.deferredTimers.delete(channelKey);
+        this.removeFollowUp(channelKey);
     }
 
     private executeTask(channelKey: string, stimulus: AgentStimulus<any>, schedulingStack?: string): Promise<void> {
@@ -177,7 +167,7 @@ export class StimulusScheduler {
         if (this.pendingStimuli.get(channelKey) === stimulus) this.pendingStimuli.delete(channelKey);
         if (this.disposed) return;
         if (this.runningTasks.has(channelKey)) {
-            if (stimulus.type === "user_message") this.handleBusyChannel(stimulus);
+            if (stimulus.type === "user_message") this.queueFollowUp(stimulus);
             else if (stimulus.type === "background_task_completion") this.retainCompletion(stimulus);
             return;
         }
@@ -201,7 +191,7 @@ export class StimulusScheduler {
         } finally {
             this.runningTasks.delete(channelKey);
             if (!this.disposed) {
-                this.handleSkippedMessagesAfterReply(channelKey);
+                this.resumeFollowUp(channelKey);
                 this.drainCompletion(channelKey);
             }
         }
@@ -210,7 +200,11 @@ export class StimulusScheduler {
     public dispose(): void {
         this.disposed = true;
         for (const stimulus of this.pendingStimuli.values()) this.observe?.(stimulus, "cancelled", "disposed");
-        for (const stimulus of this.skippedStimulus.values()) this.observe?.(stimulus, "cancelled", "disposed");
+        for (const slot of this.followUps.values()) {
+            this.observe?.(slot.stimulus, "cancelled", "disposed");
+            slot.dispose();
+        }
+        this.followUps.clear();
         for (const queue of this.completionStimuli.values()) for (const stimulus of queue) this.observe?.(stimulus, "cancelled", "disposed");
         for (const queue of this.scheduledStimuli.values())
             for (const stimulus of queue) {
@@ -220,15 +214,9 @@ export class StimulusScheduler {
         this.preferCompletion.clear();
         this.scheduledStimuli.clear();
         this.debouncedReplyTasks.forEach((task) => task.dispose());
-        this.deferredTimers.forEach((timer) => clearTimeout(timer));
         this.debouncedReplyTasks.clear();
-        this.deferredTimers.clear();
-        this.skippedStimulus.clear();
-        for (const timer of this.deferredExpiry.values()) clearTimeout(timer);
-        this.deferredExpiry.clear();
         this.pendingStimuli.clear();
         this.completionStimuli.clear();
-        this.deferredReady.clear();
     }
 
     private retainCompletion(stimulus: AgentStimulus<any>): void {
@@ -247,6 +235,7 @@ export class StimulusScheduler {
 
     private drainCompletion(channelKey: string): void {
         if (this.disposed || this.runningTasks.has(channelKey) || this.pendingStimuli.has(channelKey)) return;
+        if (this.followUps.get(channelKey)?.policy.priority === "user") return;
         const queue = this.scheduledStimuli.get(channelKey);
         const alternate = this.preferCompletion.delete(channelKey) && this.completionStimuli.has(channelKey);
         const scheduled = alternate ? undefined : queue?.shift();
@@ -263,27 +252,6 @@ export class StimulusScheduler {
         void this.executeTask(channelKey, completion);
     }
 
-    /** 所有用户消息都影响安静期，包括未触发回复的消息。 */
-    public noteUserMessage(channelKey: string): void {
-        if (!this.disposed && (this.deferredTimers.has(channelKey) || this.deferredReady.has(channelKey))) {
-            this.setupDeferredTimer(channelKey);
-        }
-    }
-
-    private handleBusyChannel(stimulus: AgentStimulus<any>) {
-        const strategy = this.config.newMessageStrategy;
-        if (strategy === "immediate" || strategy === "deferred") {
-            if (!this.replaceSkipped(stimulus)) {
-                return;
-            }
-            this.observe?.(stimulus, "queued", "busy");
-            this.logger.debug(`调度 · 回复正在执行 · 已排队 · ${strategy === "immediate" ? "当前回复结束后处理" : "当前回复结束后等待安静期"}`);
-            return;
-        }
-        this.observe?.(stimulus, "skipped", "busy");
-        this.logger.debug("调度 · 回复正在执行 · 按策略跳过");
-    }
-
     private keepMention(old: AgentStimulus<any> | undefined, incoming: AgentStimulus<any>): boolean {
         if (
             this.config.prioritizeMentions &&
@@ -298,103 +266,79 @@ export class StimulusScheduler {
         return false;
     }
 
-    private removeWaiting(channelKey: string) {
-        this.skippedStimulus.delete(channelKey);
-        clearTimeout(this.deferredExpiry.get(channelKey));
-        this.deferredExpiry.delete(channelKey);
-    }
-    private replaceSkipped(stimulus: AgentStimulus<any>): boolean {
-        const old = this.skippedStimulus.get(stimulus.channelCid);
-        if (this.keepMention(old, stimulus)) {
-            this.logger.debug("调度 · 保留已排队的 @ 消息");
-            return false;
-        }
-        if (this.config.newMessageStrategy === "deferred") {
-            const key = stimulus.channelCid;
-            const limit = this.config.deferredQueueCapacity ?? 64;
-            if (!old && this.skippedStimulus.size >= limit) {
-                this.observe?.(stimulus, "skipped", "deferred_queue_full");
-                this.logger.debug(`调度 · 延迟队列已满 ${this.skippedStimulus.size}/${limit} · 跳过本次补回`);
-                return false;
-            }
-            const seconds = this.config.deferredMaxWaitSeconds ?? 180;
-            clearTimeout(this.deferredExpiry.get(key));
-            this.deferredExpiry.set(
-                key,
-                setTimeout(() => {
-                    if (this.skippedStimulus.get(key) !== stimulus) return;
-                    this.removeWaiting(key);
-                    clearTimeout(this.deferredTimers.get(key));
-                    this.deferredTimers.delete(key);
-                    this.deferredReady.delete(key);
-                    this.observe?.(stimulus, "cancelled", "deferred_expired");
-                    this.logger.debug(`调度 · 延迟等待超过 ${seconds} 秒 · 放弃本次补回`);
-                }, seconds * 1000),
-            );
-        }
-        if (old && old !== stimulus) this.observe?.(old, "cancelled", "debounce_replaced");
-        this.skippedStimulus.set(stimulus.channelCid, stimulus);
-        return true;
+    /** 通过会话限制但未触发回复的来信，只影响 any 窗口，不续期。 */
+    public noteUserMessage(channelKey: string): void {
+        const slot = this.followUps.get(channelKey);
+        if (!this.disposed && slot?.waiting && slot.policy.resetOn === "any") this.startWindow(slot);
     }
 
-    private handleSkippedMessagesAfterReply(channelKey: string) {
-        if (this.deferredReady.delete(channelKey) && this.skippedStimulus.has(channelKey)) {
-            const stimulus = this.skippedStimulus.get(channelKey)!;
-            this.removeWaiting(channelKey);
-            void this.executeTask(channelKey, stimulus);
+    private queueFollowUp(stimulus: AgentStimulus<any>): void {
+        const key = stimulus.channelCid;
+        const existing = this.followUps.get(key);
+        const policy = existing?.policy ?? followUpPolicy(this.config);
+        if (!policy) {
+            this.observe?.(stimulus, "skipped", "busy");
+            this.logger.debug("调度 · 回复正在执行 · 按策略跳过");
             return;
         }
-        if (this.config.newMessageStrategy === "immediate" && this.skippedStimulus.has(channelKey)) {
-            const skippedStimulus = this.skippedStimulus.get(channelKey);
-            this.removeWaiting(channelKey);
-
-            // 清除策略3的定时器（如果有）
-            if (this.deferredTimers.has(channelKey)) {
-                clearTimeout(this.deferredTimers.get(channelKey));
-                this.deferredTimers.delete(channelKey);
-            }
-
-            // 防抖期间仍可合并新消息，真正开始执行时才获取频道锁。
-            withConversationReport(skippedStimulus!.reportTrace, () =>
-                withConversationLog(skippedStimulus!.session, (skippedStimulus as { decisionId?: string }).decisionId, () =>
-                    this.debounceTrigger(channelKey, skippedStimulus!),
-                ),
-            );
-        } else if (this.config.newMessageStrategy === "deferred" && this.skippedStimulus.has(channelKey)) {
-            // 任务完成后才启动定时器
-            if (!this.deferredTimers.has(channelKey)) this.setupDeferredTimer(channelKey);
+        const old = existing?.stimulus;
+        if (this.keepMention(old, stimulus)) {
+            if (existing?.waiting && policy.resetOn === "any") this.startWindow(existing);
+            return;
+        }
+        if (!existing && policy.capacity !== undefined && this.followUps.size >= policy.capacity) {
+            this.observe?.(stimulus, "skipped", "deferred_queue_full");
+            this.logger.debug(`调度 · 延迟队列已满 ${this.followUps.size}/${policy.capacity} · 跳过本次补回`);
+            return;
+        }
+        if (old && old !== stimulus) this.observe?.(old, "cancelled", "debounce_replaced");
+        const slot = existing ?? new BusyFollowUp(policy, stimulus);
+        this.followUps.set(key, slot);
+        slot.select(stimulus, new Error("Scheduling context stack").stack, () => {
+            if (this.followUps.get(key) !== slot) return;
+            this.removeFollowUp(key);
+            this.observe?.(stimulus, "cancelled", "deferred_expired");
+            this.logger.debug(`调度 · 延迟等待超过 ${policy.maxWaitSeconds} 秒 · 放弃本次补回`);
+            this.drainCompletion(key);
+        });
+        if (this.runningTasks.has(key)) {
+            this.observe?.(stimulus, "queued", "busy");
+            this.logger.debug(`调度 · 回复正在执行 · 已排队 · ${policy.resetOn === "any" ? "当前回复结束后等待安静期" : "当前回复结束后处理"}`);
+        }
+        if (slot.waiting) {
+            if (policy.resetOn !== "none") this.startWindow(slot);
+            else this.observeWindow(slot);
         }
     }
 
-    /**
-     * 设置延迟处理定时器（策略3）
-     */
-    private setupDeferredTimer(channelKey: string) {
-        this.deferredReady.delete(channelKey);
-        const waiting = this.skippedStimulus.get(channelKey);
-        if (waiting) this.observe?.(waiting, "deferred", "busy");
-        // 清除现有定时器
-        if (this.deferredTimers.has(channelKey)) {
-            clearTimeout(this.deferredTimers.get(channelKey));
-            this.deferredTimers.delete(channelKey);
+    private observeWindow(slot: BusyFollowUp): void {
+        if (slot.policy.priority === "user") this.observe?.(slot.stimulus, "debounced");
+        else this.observe?.(slot.stimulus, "deferred", "busy");
+    }
+
+    private startWindow(slot: BusyFollowUp): void {
+        const stimulus = slot.stimulus;
+        withConversationReport(stimulus.reportTrace, () =>
+            withConversationLog(stimulus.session, (stimulus as { decisionId?: string }).decisionId, () => {
+                this.observeWindow(slot);
+                slot.start(this.ctx, () => this.resumeFollowUp(stimulus.channelCid));
+            }),
+        );
+    }
+
+    private resumeFollowUp(key: string): void {
+        const slot = this.followUps.get(key);
+        if (this.disposed || !slot || this.runningTasks.has(key)) return;
+        if (!slot.waiting) this.startWindow(slot);
+        else if (slot.ready) {
+            // 先释放名额，避免执行过程中到达的新消息被上一轮清理。
+            this.removeFollowUp(key);
+            void this.executeTask(key, slot.stimulus, slot.schedulingStack);
         }
+    }
 
-        const timer = setTimeout(() => {
-            this.deferredTimers.delete(channelKey);
-            if (this.disposed) return;
-            if (this.runningTasks.has(channelKey)) {
-                this.deferredReady.add(channelKey);
-                return;
-            }
-            if (this.skippedStimulus.has(channelKey)) {
-                const stimulus = this.skippedStimulus.get(channelKey)!;
-                this.removeWaiting(channelKey);
-
-                // 安静期已完成消息合并，直接获取执行锁，避免再次防抖造成覆盖或并发。
-                void this.executeTask(channelKey, stimulus);
-            }
-        }, this.config.deferredProcessingTime || 10000);
-
-        this.deferredTimers.set(channelKey, timer);
+    private removeFollowUp(key: string): void {
+        this.followUps.get(key)?.dispose();
+        this.followUps.delete(key);
     }
 }

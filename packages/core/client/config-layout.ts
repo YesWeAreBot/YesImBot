@@ -15,6 +15,7 @@ const fieldNames: Record<string, string> = {
     allowedChannels: "响应范围",
     prioritizeMentions: "优先处理 @ 消息",
     debounceMs: "消息合并窗口",
+    busyFollowUp: "忙时续接覆盖项",
     newMessageStrategy: "忙时消息策略",
     deferredProcessingTime: "安静期",
     deferredQueueCapacity: "等待会话上限",
@@ -131,6 +132,7 @@ const definitions: CategoryDefinition[] = [
                 "忙时消息处理与会话续接",
                 [
                     "newMessageStrategy",
+                    "busyFollowUp",
                     "deferredProcessingTime",
                     "scheduledQueueCapacity",
                     "deferredQueueCapacity",

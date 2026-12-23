@@ -244,6 +244,14 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
     detail: Schema.union(["low", "high", "auto"]).default("low").description("图片细节等级（仅对支持 detail 参数的模型生效）"),
 });
 
+export interface BusyFollowUpConfig {
+    delayMs?: number;
+    resetOn?: "none" | "eligible" | "any";
+    priority?: "user" | "background";
+    maxWaitSeconds?: number;
+    capacity?: number;
+}
+
 export type AgentBehaviorConfig = ArousalConfig &
     WillingnessConfig &
     VisionConfig & {
@@ -263,6 +271,7 @@ export type AgentBehaviorConfig = ArousalConfig &
         contextInputBudgetTokens?: number;
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
+        busyFollowUp?: BusyFollowUpConfig;
         deferredProcessingTime?: number;
         pendingTriggerCapacity?: number;
         scheduledQueueCapacity?: number;
@@ -305,6 +314,22 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         ])
             .default("skip")
             .description("正在回复时如何处理新消息"),
+        busyFollowUp: Schema.object({
+            delayMs: Schema.natural().max(86400000).description("回复结束后的合并窗口（毫秒）。留空沿用预设，0 表示不额外等待。"),
+            resetOn: Schema.union([
+                Schema.const("none").description("固定窗口，合并时不延长"),
+                Schema.const("eligible").description("替换为新触发时重置"),
+                Schema.const("any").description("任何通过会话限制的用户消息都重置"),
+            ]).description("窗口重置条件"),
+            priority: Schema.union([
+                Schema.const("user").description("用户优先，窗口内暂缓定时任务与后台结果，视为普通防抖"),
+                Schema.const("background").description("允许定时任务与后台结果先执行，等待时会话仍视为忙碌"),
+            ]).description("合并窗口内的调度顺序"),
+            maxWaitSeconds: Schema.natural().min(1).max(86400).description("从最近一次接受触发起的最长等待（秒），包含当前回复用时。超时放弃。"),
+            capacity: Schema.natural().min(1).max(4096).description("可同时等待的会话数上限"),
+        })
+            .collapse()
+            .description("忙时续接覆盖项。留空继承所选预设，跳过策略不生效。"),
         pendingTriggerCapacity: Schema.natural()
             .min(1)
             .max(4096)

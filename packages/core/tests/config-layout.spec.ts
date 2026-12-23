@@ -265,3 +265,17 @@ it("keeps experimental settings together, off by default and without a legacy as
     expect(policy.dict.deepseek.dict.deferredTools).toBeDefined();
     expect(policy.dict.gemini.dict.continuationInstruction).toBeDefined();
 });
+
+it("exposes optional busy follow-up overrides in the reply panel and validates limits", () => {
+    const group = createConfigLayout(Config, {}, {})
+        .find((item) => item.id === "reply")!
+        .groups.find((item) => item.id === "reply-flow")!;
+    expect(group.entries.map((entry) => entry.path[0])).toContain("busyFollowUp");
+    const busyFollowUp = { delayMs: 0, resetOn: "none", priority: "background", maxWaitSeconds: 3, capacity: 2 };
+    expect(Config({ busyFollowUp }).busyFollowUp).toMatchObject(busyFollowUp);
+    expect(Config({ newMessageStrategy: "immediate" }).busyFollowUp?.delayMs).toBeUndefined();
+    expect(Config({ newMessageStrategy: "deferred", busyFollowUp: { resetOn: "eligible" } }).busyFollowUp?.capacity).toBeUndefined();
+    for (const invalid of [{ delayMs: -1 }, { capacity: 0 }, { maxWaitSeconds: 0 }, { resetOn: "typo" }, { priority: "typo" }]) {
+        expect(() => Config({ busyFollowUp: invalid })).toThrow(`$.busyFollowUp.${Object.keys(invalid)[0]} expected`);
+    }
+});
