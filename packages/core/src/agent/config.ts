@@ -247,6 +247,7 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
 export interface BusyFollowUpConfig {
     draftMode?: "off" | "full" | "reference";
     beforeSendRefresh?: boolean;
+    betweenSegmentsRefresh?: boolean;
     dedupeRead?: boolean;
     minMessages?: number;
     minWeight?: number;
@@ -326,7 +327,10 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
                 Schema.const("reference").description("仅提供编号和分段数，不重复注入正文"),
             ])
                 .default("off")
-                .description("仅在首次发送前复查时生效。允许复用、追加或替换一个分段；只在该次决策中有效。"),
+                .description("仅在发送前或段间复查时生效。允许复用、追加或替换一个分段；只在该次决策中有效。"),
+            betweenSegmentsRefresh: Schema.boolean()
+                .default(false)
+                .description("已确认前段后，原提问者有新补充时允许暂停未发尾段并复查。与首次发送前复查共用每轮一次额度，需有剩余 heartbeat。"),
             beforeSendRefresh: Schema.boolean()
                 .default(false)
                 .description("当前用户有新补充时，在首次发送前最多复查一次。占用剩余 heartbeat 次数，仅对复查覆盖的本人补充去重；skip 不生效。"),

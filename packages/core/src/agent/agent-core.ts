@@ -18,7 +18,7 @@ import { conversationChannelId, conversationCid } from "../shared/utils/conversa
 import { AgentStimulus, WorldStateService } from "../world";
 import { sessionChannelType } from "../world/channel-metadata";
 import { registerHistoryResetParticipant, type HistoryResetScope } from "../world/history-reset";
-import type { BusySignal } from "./busy-backlog";
+import { refreshEnabled, type BusySignal } from "./busy-backlog";
 import { ChannelRuntimeStore } from "./channel-runtime-store";
 import { PromptContextBuilder } from "./context-builder";
 import { matchContinuation, sameContinuation, type ContinuationMatch } from "./continuation";
@@ -918,7 +918,7 @@ export class AgentCore extends YesImBotService<Config> {
                 if (
                     allowSchedule &&
                     this.config.newMessageStrategy !== "skip" &&
-                    (followUp?.beforeSendRefresh || followUp?.minMessages != null || followUp?.minWeight != null) &&
+                    (refreshEnabled(followUp) || followUp?.minMessages != null || followUp?.minWeight != null) &&
                     this.scheduler.isBusy(channelCid)
                 ) {
                     const weight = result.messageGain ?? result.calculation?.effectiveGain ?? 0;
@@ -927,7 +927,7 @@ export class AgentCore extends YesImBotService<Config> {
                         ((allowed.includes("at") && isBotMention(session)) ||
                             (allowed.includes("quote") && !!session.selfId && session.quote?.user?.id === session.selfId));
                     if (decision) busySignal = { weight, directed, refreshAllowed: !replyRule };
-                    else if (!replyRule || !followUp.beforeSendRefresh) this.scheduler.noteBusyMessage(channelCid, stimulus, weight);
+                    else if (!replyRule || !refreshEnabled(followUp)) this.scheduler.noteBusyMessage(channelCid, stimulus, weight);
                 }
                 stimulus = { ...stimulus, continuationRequired: continued && !forcedMention && !result.decision };
                 this.recordDecision(stimulus, {

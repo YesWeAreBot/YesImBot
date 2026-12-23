@@ -5,7 +5,7 @@ import { withConversationLog } from "../logger/conversation";
 import { withConversationReport } from "../logger/conversation-report";
 import { AppError, ErrorDefinitions, handleError } from "../shared/errors";
 import { AgentStimulus } from "../world";
-import { BusyBacklog, type BusyCandidate, type BusySignal, type ConfirmRead, type RefreshProbe } from "./busy-backlog";
+import { refreshEnabled, BusyBacklog, type BusyCandidate, type BusySignal, type ConfirmRead, type RefreshProbe } from "./busy-backlog";
 import { BusyFollowUp, followUpPolicy } from "./busy-follow-up";
 import { AgentBehaviorConfig } from "./config";
 import { isBotMention } from "./mention";
@@ -205,7 +205,7 @@ export class StimulusScheduler {
         this.logger.debug(`调度 · 开始执行 ${stimulus.type}`);
         try {
             const refresh: RefreshProbe | undefined =
-                backlog && this.config.busyFollowUp?.beforeSendRefresh
+                backlog && refreshEnabled(this.config.busyFollowUp)
                     ? (seen, visible) => (this.backlogs.get(channelKey) === backlog ? backlog.refreshIds(seen, visible) : [])
                     : undefined;
             await this.taskCallback(stimulus, backlog?.confirmRead, refresh);

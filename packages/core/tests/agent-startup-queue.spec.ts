@@ -668,3 +668,124 @@ it.each([
         vi.useRealTimers();
     }
 });
+
+it.each(["segment-only", "other", "skip", "passive", "under-threshold", "before-only", "cancel", "deferred"])(
+    "routes segment-only author updates through the scheduler: %s",
+    async (mode) => {
+        vi.useFakeTimers();
+        const f = fixture();
+        const { core } = f;
+        const history: any[] = [],
+            calls: string[] = [],
+            requests: string[] = [],
+            owners: string[] = [],
+            probes: boolean[] = [];
+        const emit = (id: string, userId: string) => {
+            history.push({ type: "message", id, content: `body-${id}`, sender: { id: userId }, elements: [], timestamp: new Date(), is_message: true });
+            const session = { ...schedulerSession(id), userId, elements: [], stripped: {} };
+            for (const handler of f.listeners.get("agent/stimulus") ?? []) handler({ type: "user_message", session, payload: { messageIds: [id] } }, "owner");
+        };
+        try {
+            core.receiveStimulus = f.receive;
+            Object.assign(core.config, {
+                heartbeat: 3,
+                streamAction: false,
+                debounceMs: 1,
+                deferredProcessingTime: 4,
+                newMessageStrategy: mode === "skip" ? "skip" : mode === "deferred" ? "deferred" : "immediate",
+                busyFollowUp: {
+                    beforeSendRefresh: mode === "before-only",
+                    betweenSegmentsRefresh: mode !== "before-only",
+                    ...(mode === "under-threshold" ? { minMessages: 2 } : {}),
+                },
+                systemTemplate: "test",
+                userTemplate: "{{#WORLD_STATE}}{{> agent.partial.world_state}}{{/WORLD_STATE}}",
+                contextInputBudgetTokens: 0,
+            });
+            f.ctx.debounce = (fn: (value: unknown) => void, delay: number) => {
+                let timer: ReturnType<typeof setTimeout>;
+                return Object.assign(
+                    (value: unknown) => {
+                        clearTimeout(timer);
+                        timer = setTimeout(() => fn(value), delay);
+                    },
+                    { dispose: () => clearTimeout(timer) },
+                );
+            };
+            core.worldState.isBotMuted = () => false;
+            core.willing.shouldReply = ({ messageId }: any) => ({ decision: messageId === "start" || mode !== "passive", probability: 0, messageGain: 1 });
+            core.willing.handlePreReply = core.willing.handlePostReply = () => {};
+            core.promptService = core.processor.promptService = new PromptService(f.ctx, {} as any, loggingStub());
+            Object.assign(core.worldState.l1_manager, {
+                recordHeartbeat: async () => {},
+                recordThought: async () => {},
+                recordAction: async () => "action",
+                recordObservation: async () => {},
+            });
+            core.contextBuilder.build = async (item: any) => {
+                owners.push(item.session.userId);
+                return {
+                    toolSchemas: [],
+                    memoryBlocks: [],
+                    worldState: {
+                        channel: { platform: "qq", id: "g" },
+                        self: { id: "bot" },
+                        l1_working_memory: { processed_events: [], new_events: [...history] },
+                    },
+                };
+            };
+            core.contextBuilder.buildMultimodalUserMessage = async (text: string) => text;
+            core.toolService.getTool = () => ({ parameters: () => ({}) });
+            core.toolService.invoke = async (name: string, _params: any, session: any, context: any) => {
+                calls.push(`${name}:${session.userId}`);
+                if (name !== "send_message") return { status: "success" };
+                emit("late", mode === "other" ? "someone" : "owner");
+                if (mode === "cancel") {
+                    const reset = prepareHistoryReset(f.ctx as any, { type: "all" });
+                    f.clearHistory();
+                    void reset.ready.then(() => reset.finish());
+                }
+                const paused = context.pauseBetweenSegments?.() === true;
+                probes.push(paused);
+                return {
+                    status: "success",
+                    metadata: {
+                        delivery: {
+                            paused,
+                            inFlight: false,
+                            deliveryUnknown: false,
+                            sentMessages: paused ? 1 : 2,
+                            totalMessages: 2,
+                            messageIds: paused ? ["one"] : ["one", "two"],
+                        },
+                    },
+                };
+            };
+            core.modelSwitcher.chat = async ({ messages }: any) => {
+                const text = messages[1].content;
+                requests.push(text);
+                const actions =
+                    requests.length === 1
+                        ? [{ function: "send_message", params: { message: "first<sep/>tail" } }]
+                        : text.includes("<segment_refresh>")
+                          ? [{ function: "react", params: { emoji: "👍" } }]
+                          : [];
+                return { text: JSON.stringify({ thoughts: {}, actions, request_heartbeat: false }) };
+            };
+            f.finish();
+            await core.start();
+            emit("start", "owner");
+            await vi.advanceTimersByTimeAsync(30);
+            const review = ["segment-only", "passive", "deferred"].includes(mode);
+            const separate = ["other", "before-only"].includes(mode);
+            expect(probes).toEqual([review]);
+            expect(calls).toEqual(review ? ["send_message:owner", "react:owner"] : ["send_message:owner"]);
+            expect(owners).toEqual(review || separate ? ["owner", mode === "other" ? "someone" : "owner"] : ["owner"]);
+            expect(requests.filter((t) => t.includes("<segment_refresh>"))).toHaveLength(Number(review));
+            expect(requests).toHaveLength(review || separate ? 2 : 1);
+        } finally {
+            core.scheduler.dispose();
+            vi.useRealTimers();
+        }
+    },
+);

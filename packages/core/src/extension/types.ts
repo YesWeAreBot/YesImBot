@@ -54,6 +54,8 @@ export interface ToolExecutionContext {
     attachedImageIds?: readonly string[];
     /** Absolute upstream execution deadline, when the caller has one. */
     deadline?: number;
+    /** In-process only. Probe synchronously after typing, before submitting the next segment. */
+    pauseBetweenSegments?: () => boolean;
     /** Publish irreversible effects before the tool has finished (trusted runtime only). */
     reportMetadata?: (metadata: NonNullable<ToolCallResult["metadata"]>) => void;
 }

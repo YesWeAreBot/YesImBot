@@ -1,6 +1,10 @@
 import type { AgentStimulus } from "../world";
 import type { AgentBehaviorConfig, BusyFollowUpConfig } from "./config";
 
+export function refreshEnabled(options?: BusyFollowUpConfig): boolean {
+    return !!(options?.beforeSendRefresh || options?.betweenSegmentsRefresh);
+}
+
 export interface BusySignal {
     weight: number;
     directed: boolean;
@@ -25,7 +29,7 @@ export class BusyBacklog {
     static begin(config: AgentBehaviorConfig, owner: AgentStimulus<any>): BusyBacklog | undefined {
         const options = config.busyFollowUp;
         if (owner.type !== "user_message" || config.newMessageStrategy === "skip" || !options) return;
-        if (!options.beforeSendRefresh && !options.dedupeRead && options.minMessages == null && options.minWeight == null) return;
+        if (!refreshEnabled(options) && !options.dedupeRead && options.minMessages == null && options.minWeight == null) return;
         return new BusyBacklog(owner, options, config.newMessageStrategy === "deferred" ? (config.deferredMaxWaitSeconds ?? 180) : Infinity);
     }
 
@@ -36,7 +40,7 @@ export class BusyBacklog {
     ) {}
 
     get collecting(): boolean {
-        return !!(this.options.beforeSendRefresh || this.options.dedupeRead);
+        return !!(refreshEnabled(this.options) || this.options.dedupeRead);
     }
 
     /** Retain a session only for a schedulable candidate, never for passive traffic. */
@@ -48,7 +52,7 @@ export class BusyBacklog {
         refreshAllowed = true,
     ): "duplicate" | "tracked" | "incomplete" | undefined {
         if (item.type !== "user_message" || item.channelCid !== this.owner.channelCid) return;
-        if (!candidate && !this.options.beforeSendRefresh && this.options.minMessages == null && this.options.minWeight == null) return;
+        if (!candidate && !refreshEnabled(this.options) && this.options.minMessages == null && this.options.minWeight == null) return;
         const ids: unknown = item.payload?.messageIds;
         const id = ids == null ? item.session?.messageId : Array.isArray(ids) && ids.length === 1 ? ids[0] : undefined;
         if (typeof id !== "string" || !id.trim() || id.length > 512 || (item.session?.messageId && item.session.messageId !== id)) {
@@ -96,7 +100,7 @@ export class BusyBacklog {
 
     /** Probe only; read acknowledgement waits for a completed decision. */
     readonly refreshIds: RefreshProbe = (seen, visible) => {
-        if (!this.options.beforeSendRefresh) return [];
+        if (!refreshEnabled(this.options)) return [];
         const { minMessages, minWeight, maxWaitSeconds } = this.options;
         const seconds = maxWaitSeconds ?? this.defaultWait;
         const cutoff = Date.now() - seconds * 1000;

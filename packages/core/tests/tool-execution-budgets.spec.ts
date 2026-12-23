@@ -509,3 +509,49 @@ it.each(["timeout", "cancel", "parent", "stop", "success"])("closes foreground m
     await vi.advanceTimersByTimeAsync(0);
     expect(reportMetadata).toHaveBeenCalledTimes(1);
 });
+
+it("passes the private segment probe through ToolService without retrying or retaining a tool timeout", async () => {
+    const f = setup();
+    const probe = vi.fn<() => boolean>(() => true);
+    const invocation = f.tools.invoke("send_message", { message: "one<sep/>two" }, f.session, { actionId: "action", pauseBetweenSegments: probe });
+    await vi.advanceTimersByTimeAsync(3000);
+    const result = await invocation;
+    expect(result).toMatchObject({
+        status: "success",
+        result: { state: "paused" },
+        metadata: { delivery: { paused: true, messageIds: ["id"], sentMessages: 1, totalMessages: 2, inFlight: false, deliveryUnknown: false } },
+    });
+    expect(probe).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(120000);
+    expect(f.bot.sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it.each(["in-flight", "between"])("never probes after a %s send timeout, including a late receipt", async (mode) => {
+    const f = setup({}, { send_message: 15 });
+    const probe = vi.fn<() => boolean>(() => true);
+    let release!: (ids: string[]) => void;
+    const pending = new Promise<string[]>((resolve) => {
+        release = resolve;
+    });
+    if (mode === "in-flight") f.bot.sendMessage.mockImplementationOnce(() => pending);
+    const invocation = f.tools.invoke("send_message", { message: "one<sep/>two" }, f.session, { actionId: "timed", pauseBetweenSegments: probe });
+    await vi.advanceTimersByTimeAsync(16);
+    const result = await invocation;
+    expect(result).toMatchObject({
+        status: "error",
+        error: { code: "TOOL.TIMEOUT", retryable: false },
+        metadata: {
+            delivery: {
+                sentMessages: mode === "in-flight" ? 0 : 1,
+                deliveryUnknown: mode === "in-flight",
+                inFlight: mode === "in-flight",
+            },
+        },
+    });
+    const snapshot = structuredClone(result.metadata?.delivery);
+    release(["late"]);
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(f.bot.sendMessage).toHaveBeenCalledTimes(1);
+    expect(probe).not.toHaveBeenCalled();
+    expect(result.metadata?.delivery).toEqual(snapshot);
+});

@@ -21,8 +21,17 @@ export const replyTurnOutcomeLabel: Record<ReplyTurnOutcome, string> = {
     empty_send: "合法空发送",
 };
 
+export interface SegmentProgress {
+    sentMessages: number;
+    totalMessages: number;
+    messageIds: string[];
+    confirmed: string[];
+}
+
 export interface SendCheckpoint {
-    beforeSend: (message: string, renderedIds?: readonly string[]) => Promise<boolean>;
+    confirmed?: ReadonlySet<string>;
+    pauseBetweenSegments?: (renderedIds?: readonly string[]) => boolean;
+    beforeSend: (message: string, renderedIds?: readonly string[], progress?: SegmentProgress) => Promise<boolean>;
     refreshed?: boolean;
     committed: boolean;
 }
@@ -68,9 +77,15 @@ export class ActionExecutor {
         session: Session,
         attachedImageIds: readonly string[] = [],
         actionId?: string,
+        pauseBetweenSegments?: () => boolean,
     ) {
         recordConversationReport("tool_call", { turnId, actionId, ...action });
-        const result = await this.toolService.invoke(action.function, action.params, session, { requestId: turnId, actionId, attachedImageIds });
+        const result = await this.toolService.invoke(action.function, action.params, session, {
+            requestId: turnId,
+            actionId,
+            attachedImageIds,
+            ...(pauseBetweenSegments ? { pauseBetweenSegments } : {}),
+        });
         recordConversationReport("tool_result", { turnId, actionId, function: action.function, result });
         return result;
     }
@@ -108,6 +123,20 @@ export class ActionExecutor {
         checkpoint?: SendCheckpoint,
         renderedIds?: readonly string[],
     ): Promise<ActionExecutionOutcome> {
+        // Check the whole resolved plan before any other operation can run.
+        const confirmed = checkpoint?.confirmed;
+        if (
+            confirmed &&
+            actions.some(
+                (action) =>
+                    action.function === "send_message" &&
+                    typeof action.params.message === "string" &&
+                    action.params.message.split("<sep/>").some((part) => confirmed.has(part.trim())),
+            )
+        ) {
+            this.logger.warn("段间复查计划包含已确认发送的原段落，整批未执行");
+            return { replySent: false, retryRead: false, stop: true, failed: true };
+        }
         if (actions.length === 0) {
             this.logger.debug("无动作需要执行");
             return { replySent: false, retryRead: false, stop: false };
@@ -121,6 +150,8 @@ export class ActionExecutor {
         for (const action of actions) {
             if (!action.function) continue;
             assertReplyTurn();
+            let segments: string[] | undefined;
+            let pauseBetweenSegments: (() => boolean) | undefined;
             // Only the final local text send may be withheld. Never split a write plan or invent an action receipt.
             if (checkpoint && !checkpoint.committed && !checkpoint.refreshed && action === actions.at(-1) && action.function === "send_message") {
                 const { message, target, self_id, target_type, guild_id } = action.params;
@@ -138,13 +169,21 @@ export class ActionExecutor {
                         checkpoint.refreshed = true;
                         return { replySent: false, retryRead: false, stop: true, refresh: true };
                     }
+                    if (checkpoint.pauseBetweenSegments) {
+                        const parts = message.split("<sep/>").filter((part) => part.trim());
+                        if (parts.length > 1) {
+                            segments = parts;
+                            pauseBetweenSegments = () => checkpoint.pauseBetweenSegments!(renderedIds);
+                        }
+                    }
                 }
             }
             const actionId = await this.interactionManager.recordAction(
                 turnId,
                 platform,
                 channelId,
-                action,
+                // This is a plan, not a receipt. Never project an unsubmitted tail from the action log.
+                segments ? { function: action.function, params: { plannedSegments: segments.length } } : action,
                 native?.manualRecallIds,
                 native?.consumedSourceIds,
             );
@@ -152,13 +191,15 @@ export class ActionExecutor {
             const readOnly = this.isReadOnlyAction(action.function, session, action.params);
             if (!readOnly) sideEffectAttempted = true;
             if (checkpoint && (!readOnly || action.function === "send_message")) checkpoint.committed = true;
-            const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
+            const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId, pauseBetweenSegments);
             assertReplyTurn();
-            native?.recordResult(action.function, result.status);
+            const delivery = result.metadata?.delivery;
+            const paused = !!segments && delivery?.paused === true;
+            native?.recordResult(action.function, paused ? "paused" : result.status);
             if (
                 action.function === "send_message" &&
                 result.metadata?.intentionalSilence !== true &&
-                (result.status === "success" || result.metadata?.delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()))
+                ((result.status === "success" && !paused) || result.metadata?.delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()))
             ) {
                 replySent = true;
                 onReplySent();
@@ -166,12 +207,42 @@ export class ActionExecutor {
             await this.recordToolObservation(actionId, session, {
                 turnId,
                 function: action.function,
-                ...(native ? { params: action.params } : {}),
+                ...(native && !segments ? { params: action.params } : {}),
                 status: result.status,
                 result: result.result,
                 error: result.error,
                 metadata: result.metadata,
             });
+            if (paused && segments && checkpoint) {
+                assertReplyTurn();
+                const count = delivery.sentMessages;
+                const ids = delivery.messageIds;
+                if (
+                    result.status !== "success" ||
+                    delivery.inFlight !== false ||
+                    delivery.deliveryUnknown !== false ||
+                    !Number.isSafeInteger(count) ||
+                    count < 1 ||
+                    count >= segments.length ||
+                    delivery.totalMessages !== segments.length ||
+                    !Array.isArray(ids) ||
+                    !ids.length ||
+                    !ids.every((id: unknown) => typeof id === "string" && id.trim())
+                ) {
+                    return { replySent, retryRead: false, stop: true, failed: true };
+                }
+                const progress = {
+                    sentMessages: count,
+                    totalMessages: segments.length,
+                    messageIds: [...ids],
+                    confirmed: segments.slice(0, count).map((part) => part.trim()),
+                };
+                checkpoint.confirmed = new Set(progress.confirmed);
+                const refresh = await checkpoint.beforeSend(segments.slice(count).join("<sep/>"), renderedIds, progress);
+                assertReplyTurn();
+                checkpoint.refreshed = true;
+                return { replySent, retryRead: false, stop: true, refresh, failed: !refresh };
+            }
             if (action.function === "send_message" && result.status === "success" && result.metadata?.intentionalSilence === true)
                 return { replySent, retryRead: false, stop: true, silence: "empty_send" };
             if (result.status !== "success") {
