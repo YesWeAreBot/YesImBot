@@ -1,12 +1,12 @@
 import { Bot, Context, h, MessageEncoder, Universal } from "koishi";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 
 import CoreUtilExtension from "../src/extension/builtin/core-util";
+import { botFixture } from "./helpers/yesimbot";
 
 // satorijs/satori v4 encoder contracts: Telegram prepare, Slack quote,
 // Lark referrer and quote, Discord native thread channels, KOOK chat codes.
 async function fixture(platform: string) {
-    const ctx = new Context();
     const requests: any[] = [];
     const receipts: any[] = [];
     class Encoder extends MessageEncoder {
@@ -36,15 +36,15 @@ async function fixture(platform: string) {
     }
     class AdapterBot extends Bot {
         static MessageEncoder = Encoder;
-        constructor() {
-            super(ctx, {} as any, platform);
+        constructor(scope: Context) {
+            super(scope, {} as any, platform);
             this.user = { id: "bot" };
         }
         async createDirectChannel(user: string) {
             return { id: `${platform}-dm-${user}`, type: Universal.Channel.Type.DIRECT };
         }
     }
-    const bot = new AdapterBot();
+    const { ctx, bot } = botFixture((scope) => new AdapterBot(scope));
     const log = { debug() {}, info() {}, warn() {}, error() {} };
     ctx.set("yesimbot", { logging: { getLogger: () => log }, asset: { encode: async (value: string) => value } } as any);
     const tool = new CoreUtilExtension(ctx, { typing: { baseDelay: 0, minDelay: 0, maxDelay: 0, charPerSecond: 5 } } as any);
@@ -59,7 +59,6 @@ async function fixture(platform: string) {
         receipts.push(event.toJSON());
     });
     await ctx.start();
-    onTestFinished(() => ctx.stop());
     tool.config.destinationGrants = [
         { sourceChannelId: "7", sourceGuildId: "-100001", channelId: "7", guildId: "-100002", direct: false },
         { sourceChannelId: "channel", sourceGuildId: "guild", channelId: "9", guildId: "-100002", direct: false },

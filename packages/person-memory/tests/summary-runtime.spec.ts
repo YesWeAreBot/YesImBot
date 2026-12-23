@@ -20,7 +20,10 @@ for (const sharedMemory of [false, true])
             let fork;
             const app = await fixtureContext(t, (ctx) => {
                 ctx.scope.key = "stable-core";
-                ctx.plugin(mock);
+                const adapter = ctx.plugin(mock);
+                t.onTestFinished(() => {
+                    adapter.dispose();
+                });
                 const service = {
                     tool: { capabilities: { trustedToolSession: 1 }, registerTool: () => () => {}, unregisterTool: () => {} },
                     prompt: { inject: () => () => {} },

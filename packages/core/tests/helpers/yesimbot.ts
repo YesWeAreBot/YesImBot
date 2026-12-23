@@ -1,4 +1,5 @@
-import { Context, Logger } from "koishi";
+import { type Bot, Context, Logger } from "koishi";
+import { onTestFinished } from "vitest";
 
 import type { LoggerService } from "../../src/logger";
 
@@ -56,4 +57,21 @@ export function stubYesImBot(members: Partial<YesImBotFacade> = {}): YesImBotFac
 export function stubCtx<T extends object = {}>(members: Partial<YesImBotFacade> = {}, extra?: T): Context & T {
     const ctx = { yesimbot: stubYesImBot(members), ...extra };
     return ctx as unknown as Context & T;
+}
+
+/** Dispose the adapter while Satori's bot registry is still available. */
+export function botFixture<T extends Bot>(create: (scope: Context) => T) {
+    const ctx = new Context();
+    let bot!: T;
+    const fork = ctx.plugin((scope) => {
+        bot = create(scope);
+    });
+    onTestFinished(async () => {
+        try {
+            fork.dispose();
+        } finally {
+            await ctx.stop();
+        }
+    });
+    return { ctx, bot };
 }

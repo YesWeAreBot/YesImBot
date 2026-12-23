@@ -193,7 +193,10 @@ for (const sharedMemory of [false, true])
     test(`real Koishi unbind creates one provisional identity and retains original evidence (${sharedMemory ? "shared" : "scene"})`, async (t) => {
         let currentSession;
         const app = await fixture(t, (ctx) => {
-            ctx.plugin(mock);
+            const adapter = ctx.plugin(mock);
+            t.onTestFinished(() => {
+                adapter.dispose();
+            });
             ctx.set("yesimbot", {
                 tool: {
                     capabilities: { trustedToolSession: 1 },

@@ -11,7 +11,12 @@ const mock = (pluginMock as any).default ?? pluginMock;
 for (const shared of [false, true])
     for (const isDirect of [false, true])
         test(`summary source authorization reconstructs only the proven source kind (shared=${shared}, direct=${isDirect})`, async (t) => {
-            const app = await fixture(t, (ctx) => ctx.plugin(mock));
+            const app = await fixture(t, (ctx) => {
+                const adapter = ctx.plugin(mock);
+                t.onTestFinished(() => {
+                    adapter.dispose();
+                });
+            });
             const bot = app.bots[0];
             const scene = { platform: bot.platform, selfId: bot.selfId, channelId: isDirect ? "u" : "g", userId: "u", isDirect };
             const scopeOf = shared ? (s) => mindScope(s, "domain") : sceneKey;

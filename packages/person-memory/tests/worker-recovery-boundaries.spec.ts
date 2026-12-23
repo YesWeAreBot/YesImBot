@@ -17,7 +17,10 @@ async function legacyFixture(t, shared: boolean, imported = false) {
     vi.setSystemTime(new Date("2026-10-19T12:00:00Z"));
     t.onTestFinished(() => vi.useRealTimers());
     const ctx = await fixture(t, (ctx) => {
-        ctx.plugin(mock);
+        const adapter = ctx.plugin(mock);
+        t.onTestFinished(() => {
+            adapter.dispose();
+        });
         registerModels(ctx);
         registerSummaryQueueModels(ctx);
     });

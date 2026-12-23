@@ -1,11 +1,11 @@
-import { Bot, Context, MessageEncoder, Schema } from "koishi";
+import { Bot, MessageEncoder, Schema } from "koishi";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { withReplyTurn } from "../src/agent/reply-turn";
 import CoreUtilExtension from "../src/extension/builtin/core-util";
 import { CoreUtilConfigSchema } from "../src/extension/builtin/core-util/config";
 import { ToolService } from "../src/extension/service";
-import { loggingStub } from "./helpers/yesimbot";
+import { botFixture, loggingStub } from "./helpers/yesimbot";
 
 const cleanups: Array<() => Promise<unknown>> = [];
 afterEach(async () => {
@@ -115,7 +115,6 @@ it("keeps an in-flight send with no returned ID unknown and never replays it", a
 
 it("captures a real encoder's first confirmation when a later chunk is still pending at deadline", async () => {
     const f = setup({}, { send_message: 15 });
-    const botContext = new Context();
     let release!: () => void;
     const blocked = new Promise<void>((resolve) => {
         release = resolve;
@@ -132,7 +131,7 @@ it("captures a real encoder's first confirmation when a later chunk is still pen
     class Sender extends Bot {
         static MessageEncoder = Encoder;
     }
-    const bot = new Sender(botContext, {} as any, "qq");
+    const { bot } = botFixture((scope) => new Sender(scope, {} as any, "qq"));
     bot.user = { id: "bot" };
     f.ctx.bots = [bot];
     const session = bot.session({ channel: { id: "group", type: 0 }, user: { id: "user" } });
@@ -145,7 +144,6 @@ it("captures a real encoder's first confirmation when a later chunk is still pen
     release();
     await vi.advanceTimersByTimeAsync(5000);
     expect(visits).toBe(1);
-    await botContext.stop();
 });
 
 it("keeps ordinary tools bounded and honors an earlier upstream deadline", async () => {

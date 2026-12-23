@@ -2,9 +2,9 @@ import { Bot, Context, MessageEncoder, Universal } from "koishi";
 import { expect, it } from "vitest";
 
 import { withReplyTurn, withReplyTurnGuard, assertReplyTurn, guardReplySession } from "../src/agent/reply-turn";
+import { botFixture } from "./helpers/yesimbot";
 
 it("retains confirmed encoder deliveries when a later request fails without retrying", async () => {
-    const ctx = new Context();
     const failure = new Error("second request failed");
     let attempts = 0;
     class Encoder extends MessageEncoder {
@@ -18,7 +18,7 @@ it("retains confirmed encoder deliveries when a later request fails without retr
     class SendingBot extends Bot {
         static MessageEncoder = Encoder;
     }
-    const bot = new SendingBot(ctx, {} as any, "qq");
+    const { bot } = botFixture((scope) => new SendingBot(scope, {} as any, "qq"));
     bot.user = { id: "bot" };
     const session = bot.session({ channel: { id: "group" } });
     const error = await withReplyTurn(
@@ -28,11 +28,9 @@ it("retains confirmed encoder deliveries when a later request fails without retr
     expect(error.messages).toEqual([{ id: "confirmed", content: "first" }]);
     expect(error.cause.errors).toEqual([failure]);
     expect(attempts).toBe(1);
-    await ctx.stop();
 });
 
 it("preserves the original encoder failure when nothing was confirmed", async () => {
-    const ctx = new Context();
     const failure = new Error("upload failed");
     class Encoder extends MessageEncoder {
         async visit() {
@@ -43,7 +41,7 @@ it("preserves the original encoder failure when nothing was confirmed", async ()
     class SendingBot extends Bot {
         static MessageEncoder = Encoder;
     }
-    const bot = new SendingBot(ctx, {} as any, "qq");
+    const { bot } = botFixture((scope) => new SendingBot(scope, {} as any, "qq"));
     bot.user = { id: "bot" };
     const session = bot.session({ channel: { id: "group" } });
     await expect(
@@ -52,11 +50,9 @@ it("preserves the original encoder failure when nothing was confirmed", async ()
             () => guardReplySession(session).bot.sendMessage("group", "reply"),
         ),
     ).rejects.toBe(failure);
-    await ctx.stop();
 });
 
 it("keeps cancellation effective after an encoder has confirmed an earlier delivery", async () => {
-    const ctx = new Context();
     const controller = new AbortController();
     let laterRequests = 0;
     class Encoder extends MessageEncoder {
@@ -71,7 +67,7 @@ it("keeps cancellation effective after an encoder has confirmed an earlier deliv
     class SendingBot extends Bot {
         static MessageEncoder = Encoder;
     }
-    const bot = new SendingBot(ctx, {} as any, "qq");
+    const { bot } = botFixture((scope) => new SendingBot(scope, {} as any, "qq"));
     bot.user = { id: "bot" };
     const session = bot.session({ channel: { id: "group" } });
     const error = await withReplyTurn(
@@ -82,7 +78,6 @@ it("keeps cancellation effective after an encoder has confirmed an earlier deliv
     expect(error.messages).toEqual([{ id: "confirmed" }]);
     expect(error.cause.name).toBe("AbortError");
     expect(laterRequests).toBe(0);
-    await ctx.stop();
 });
 
 it("stops delayed sends from cancelled turns but leaves normal commands working", async () => {
