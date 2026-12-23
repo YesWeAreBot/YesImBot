@@ -271,11 +271,34 @@ it("exposes optional busy follow-up overrides in the reply panel and validates l
         .find((item) => item.id === "reply")!
         .groups.find((item) => item.id === "reply-flow")!;
     expect(group.entries.map((entry) => entry.path[0])).toContain("busyFollowUp");
-    const busyFollowUp = { delayMs: 0, resetOn: "none", priority: "background", maxWaitSeconds: 3, capacity: 2 };
+    const busyFollowUp = {
+        delayMs: 0,
+        resetOn: "none",
+        priority: "background",
+        maxWaitSeconds: 3,
+        capacity: 2,
+        dedupeRead: true,
+        minMessages: 2,
+        minWeight: 1.5,
+    };
     expect(Config({ busyFollowUp }).busyFollowUp).toMatchObject(busyFollowUp);
     expect(Config({ newMessageStrategy: "immediate" }).busyFollowUp?.delayMs).toBeUndefined();
+    const legacy = Config({ newMessageStrategy: "immediate", busyFollowUp: { delayMs: 2 } }).busyFollowUp;
+    expect(legacy?.dedupeRead).toBe(false);
+    expect(legacy?.minMessages).toBeUndefined();
+    expect(legacy?.minWeight).toBeUndefined();
     expect(Config({ newMessageStrategy: "deferred", busyFollowUp: { resetOn: "eligible" } }).busyFollowUp?.capacity).toBeUndefined();
-    for (const invalid of [{ delayMs: -1 }, { capacity: 0 }, { maxWaitSeconds: 0 }, { resetOn: "typo" }, { priority: "typo" }]) {
+    for (const invalid of [
+        { minMessages: 0 },
+        { minMessages: 257 },
+        { minWeight: -1 },
+        { dedupeRead: 2 },
+        { delayMs: -1 },
+        { capacity: 0 },
+        { maxWaitSeconds: 0 },
+        { resetOn: "typo" },
+        { priority: "typo" },
+    ]) {
         expect(() => Config({ busyFollowUp: invalid })).toThrow(`$.busyFollowUp.${Object.keys(invalid)[0]} expected`);
     }
 });

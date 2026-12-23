@@ -22,6 +22,7 @@ export function followUpPolicy(config: AgentBehaviorConfig): Policy | undefined 
 /** 一个会话只保留一个触发。窗口从当前任务结束起算，过期从选中触发起算。 */
 export class BusyFollowUp {
     schedulingStack?: string;
+    expiresAt?: number;
     private expiry?: ReturnType<typeof setTimeout>;
     private cancelWindow?: () => void;
     private elapsed = false;
@@ -39,15 +40,20 @@ export class BusyFollowUp {
         return this.elapsed;
     }
 
-    select(stimulus: AgentStimulus<any>, stack: string | undefined, onExpire: () => void): void {
+    select(stimulus: AgentStimulus<any>, stack: string | undefined, onExpire: () => void, notAfter = Infinity): void {
         this.stimulus = stimulus;
         this.schedulingStack = stack;
         clearTimeout(this.expiry);
         const seconds = this.policy.maxWaitSeconds;
         if (seconds === undefined) return;
-        const expiry = setTimeout(() => {
-            if (this.expiry === expiry) onExpire();
-        }, seconds * 1000);
+        const now = Date.now();
+        this.expiresAt = Math.min(now + seconds * 1000, notAfter);
+        const expiry = setTimeout(
+            () => {
+                if (this.expiry === expiry) onExpire();
+            },
+            Math.max(0, this.expiresAt - now),
+        );
         this.expiry = expiry;
     }
 

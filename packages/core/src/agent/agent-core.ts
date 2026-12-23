@@ -18,6 +18,7 @@ import { conversationChannelId, conversationCid } from "../shared/utils/conversa
 import { AgentStimulus, WorldStateService } from "../world";
 import { sessionChannelType } from "../world/channel-metadata";
 import { registerHistoryResetParticipant, type HistoryResetScope } from "../world/history-reset";
+import type { BusySignal } from "./busy-backlog";
 import { ChannelRuntimeStore } from "./channel-runtime-store";
 import { PromptContextBuilder } from "./context-builder";
 import { matchContinuation, sameContinuation, type ContinuationMatch } from "./continuation";
@@ -403,7 +404,7 @@ export class AgentCore extends YesImBotService<Config> {
         this.scheduler = new StimulusScheduler(
             ctx,
             config,
-            async (stimulus) => {
+            async (stimulus, confirmRead) => {
                 const target = this.replyTarget(stimulus.session);
                 const token = this.replyControl.token(target);
                 const channelCid = replyKey(target);
@@ -459,9 +460,13 @@ export class AgentCore extends YesImBotService<Config> {
                             // Release local scheduling on cancellation even if a remote
                             // implementation ignores abort. Its late promise stays observed.
                             return awaitReplyTurn(() =>
-                                this.processor.runCycle({ ...stimulus, session }, (status) => {
-                                    cycle.status = status;
-                                }),
+                                this.processor.runCycle(
+                                    { ...stimulus, session },
+                                    (status) => {
+                                        cycle.status = status;
+                                    },
+                                    confirmRead,
+                                ),
                             );
                         },
                         controller.signal,
@@ -865,6 +870,7 @@ export class AgentCore extends YesImBotService<Config> {
         }
 
         let decision = false;
+        let busySignal: BusySignal | undefined;
 
         if (type === "user_message") {
             try {
@@ -907,6 +913,21 @@ export class AgentCore extends YesImBotService<Config> {
                 const forcedMention = this.config.prioritizeMentions && !replyRule && isBotMention(session) && allowed.includes("at");
                 const continued = stimulus.continuation?.mode === "trigger";
                 decision = !!forcedMention || continued || result.decision;
+                const followUp = this.config.busyFollowUp;
+                if (
+                    allowSchedule &&
+                    this.config.newMessageStrategy !== "skip" &&
+                    (followUp?.minMessages != null || followUp?.minWeight != null) &&
+                    this.scheduler.isBusy(channelCid)
+                ) {
+                    const weight = result.messageGain ?? result.calculation?.effectiveGain ?? 0;
+                    const directed =
+                        !replyRule &&
+                        ((allowed.includes("at") && isBotMention(session)) ||
+                            (allowed.includes("quote") && !!session.selfId && session.quote?.user?.id === session.selfId));
+                    if (decision) busySignal = { weight, directed };
+                    else this.scheduler.noteBusyMessage(channelCid, stimulus, weight);
+                }
                 stimulus = { ...stimulus, continuationRequired: continued && !forcedMention && !result.decision };
                 this.recordDecision(stimulus, {
                     stage: "calculated",
@@ -971,7 +992,8 @@ export class AgentCore extends YesImBotService<Config> {
         }
 
         this.recordDecision(stimulus, { stage: "scheduled" });
-        this.scheduler.schedule({ ...stimulus, channelCid });
+        if (busySignal) this.scheduler.schedule({ ...stimulus, channelCid }, busySignal);
+        else this.scheduler.schedule({ ...stimulus, channelCid });
     }
 
     public async stop(): Promise<void> {

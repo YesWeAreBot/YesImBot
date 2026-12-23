@@ -10,6 +10,7 @@ function setup(options = {}) {
     const observe = vi.fn<(s: any, stage: string, reason?: string) => void>();
     vi.useFakeTimers();
     const calls: any[] = [];
+    const confirmRead = new Map<string, (ids: ReadonlySet<string>) => void>();
     let release!: () => void;
     const active = new Promise<void>((resolve) => (release = resolve));
     let releaseCompletion!: () => void;
@@ -27,7 +28,8 @@ function setup(options = {}) {
             },
         } as any,
         { debounceMs: 10, prioritizeMentions: true, newMessageStrategy: "deferred", deferredProcessingTime: 100, ...options } as any,
-        async (stimulus: any) => {
+        async (stimulus: any, onRead?: (ids: ReadonlySet<string>) => void) => {
+            if (onRead) confirmRead.set(stimulus.channelCid, onRead);
             calls.push(stimulus);
             if (stimulus.id === "active") await active;
             if (stimulus.id === "done") await completion;
@@ -35,7 +37,7 @@ function setup(options = {}) {
         loggingStub(),
         observe,
     );
-    return { observe, scheduler, calls, release, releaseCompletion };
+    return { observe, scheduler, calls, release, releaseCompletion, confirmRead };
 }
 
 function stimulus(id: string, type = "user_message", channelCid = "bot:group") {
@@ -422,6 +424,243 @@ it.each(["immediate", "deferred"])("logs a fixed %s window under the final messa
         send("last");
         await vi.advanceTimersByTimeAsync(25);
         expect(prefixes).toEqual(["[qq/bot/群聊 group] [消息 active] [轮次 turn-active]", "[qq/bot/群聊 group] [消息 last] [轮次 turn-last]"]);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+function incoming(id: string, key = "bot:group") {
+    const item = stimulus(id, "user_message", key);
+    item.payload = { messageIds: [id] };
+    item.session.messageId = id;
+    return item;
+}
+
+it.each(["immediate", "deferred"])("only cancels a confirmed same-turn backlog for %s in its own conversation", async (preset) => {
+    const f = setup({ newMessageStrategy: preset, busyFollowUp: { dedupeRead: true } });
+    try {
+        for (const key of ["a", "b"]) f.scheduler.schedule(incoming("active", key));
+        await vi.advanceTimersByTimeAsync(10);
+        const read = incoming("5", "a");
+        f.scheduler.schedule(read);
+        f.scheduler.schedule(incoming("5", "b"));
+        f.confirmRead.get("a")?.(new Set(["5"]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(120);
+        expect(f.calls.map((s) => [s.channelCid, s.id])).toEqual([
+            ["a", "active"],
+            ["b", "active"],
+            ["b", "5"],
+        ]);
+        expect(f.observe).toHaveBeenCalledWith(read, "cancelled", "busy_already_read");
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each(["first", "last", "both", "unknown", "off", "reset"])("keeps a follow-up unless every merged trigger is confirmed: %s", async (scenario) => {
+    const f = setup({ busyFollowUp: { dedupeRead: scenario !== "off" } });
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        const first = scenario === "unknown" ? stimulus("unknown") : incoming("first");
+        f.scheduler.schedule(first);
+        const confirm = f.confirmRead.get("bot:group");
+        if (scenario === "reset") f.scheduler.cancel("bot:group", "history_cleared");
+        f.scheduler.schedule(incoming("last"));
+        confirm?.(new Set(scenario === "first" || scenario === "last" ? [scenario] : ["first", "last"]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(120);
+        const expected = scenario === "last" ? "first" : "last";
+        expect(f.calls.map((s) => s.id)).toEqual(scenario === "both" ? ["active"] : ["active", expected]);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each([
+    ["low", false],
+    ["duplicate", false],
+    ["weight", true],
+    ["count", true],
+    ["read", false],
+    ["directed", true],
+    ["no-trigger", false],
+    ["other-channel", false],
+] as const)("gates an existing trigger with scoped, unique busy signals: %s", async (mode, runs) => {
+    const f = setup({ newMessageStrategy: "immediate", busyFollowUp: { minMessages: 3, minWeight: 10, dedupeRead: true } });
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        const note = (id: string, weight: number, key = "bot:group") => f.scheduler.noteBusyMessage(key, incoming(id, key), weight);
+        note("a", mode === "weight" || mode === "read" ? 9 : 2);
+        if (mode === "duplicate") note("a", 100);
+        if (mode === "other-channel") note("x", 100, "foreign");
+        if (mode === "count" || mode === "no-trigger") note("b", 2);
+        if (mode === "no-trigger") note("c", 100);
+        const trigger = incoming("winner");
+        if (mode !== "no-trigger") f.scheduler.schedule(trigger, { weight: 2, directed: mode === "directed" });
+        if (mode === "read") f.confirmRead.get("bot:group")?.(new Set(["a"]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(150);
+        expect(f.calls.map((s) => s.id)).toEqual(runs ? ["active", "winner"] : ["active"]);
+        const rejected = f.observe.mock.calls.filter(([, , reason]) => reason === "busy_below_threshold");
+        expect(rejected).toEqual(!runs && mode !== "no-trigger" ? [[trigger, "cancelled", "busy_below_threshold"]] : []);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it("does not let a reminder consume a waiting user trigger", async () => {
+    const f = await waiting("deferred", { dedupeRead: true });
+    try {
+        f.scheduler.schedule(incoming("next"));
+        f.confirmRead.clear();
+        f.scheduler.schedule(stimulus("reminder", "scheduled_task"));
+        f.confirmRead.get("bot:group")?.(new Set(["next"]));
+        await vi.advanceTimersByTimeAsync(150);
+        expect(f.calls.map((s) => s.id)).toEqual(["active", "reminder", "next"]);
+    } finally {
+        f.scheduler.dispose();
+    }
+});
+
+it.each(["immediate", "deferred"])("retargets the entire %s follow-up to the latest unread candidate, preserving mention priority", async (preset) => {
+    const f = setup({ newMessageStrategy: preset, busyFollowUp: { dedupeRead: true } });
+    const execute = vi.spyOn(f.scheduler as any, "executeTask");
+    const old = incoming("mention"),
+        winner = incoming("new-mention"),
+        seen = incoming("seen"),
+        plain = incoming("plain");
+    winner.session.stripped.atSelf = seen.session.stripped.atSelf = true;
+    winner.session.userId = "other";
+    winner.decisionId = "new-round";
+    function unreadTrigger() {
+        f.scheduler.schedule(winner);
+    }
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        f.scheduler.schedule(old);
+        unreadTrigger();
+        f.scheduler.schedule(seen);
+        f.scheduler.schedule(plain);
+        f.confirmRead.get("bot:group")!(new Set(["seen"]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(120);
+        expect(f.calls).toHaveLength(2);
+        expect(f.calls[1]).toBe(winner);
+        expect(execute.mock.calls[1][2]).toContain("unreadTrigger");
+        expect(f.observe.mock.calls.filter(([s, stage]) => s === winner && ["skipped", "cancelled"].includes(stage))).toEqual([]);
+        for (const item of [old, seen, plain])
+            expect(f.observe.mock.calls.filter(([s, stage]) => s === item && ["skipped", "cancelled"].includes(stage))).toHaveLength(1);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each(["promote", "restore"])("keeps the earlier expiry when changing the busy anchor: %s", async (mode) => {
+    const f = setup({ busyFollowUp: { dedupeRead: true, maxWaitSeconds: 1, delayMs: 200 } });
+    const a = incoming(mode === "promote" ? "mention" : "first"),
+        b = incoming("second");
+    const [read, unread] = mode === "promote" ? [a, b] : [b, a];
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        f.scheduler.schedule(a);
+        await vi.advanceTimersByTimeAsync(500);
+        f.scheduler.schedule(b);
+        await vi.advanceTimersByTimeAsync(400);
+        f.confirmRead.get("bot:group")!(new Set([read.id]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(99);
+        expect(f.scheduler.isBusy("bot:group")).toBe(true);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(f.observe).toHaveBeenCalledWith(unread, "cancelled", "deferred_expired");
+        expect(f.observe).toHaveBeenCalledWith(read, "cancelled", "busy_already_read");
+        expect(f.calls.map((s) => s.id)).toEqual(["active"]);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each(["cancel", "dispose", "expire"])("retires every tentative trigger once on %s", async (mode) => {
+    const f = setup({ busyFollowUp: { dedupeRead: true, maxWaitSeconds: 1 } });
+    const candidates = [incoming("x"), incoming("mention"), incoming("y")];
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        for (const item of candidates) f.scheduler.schedule(item);
+        if (mode === "cancel") f.scheduler.cancel("bot:group", "muted");
+        else if (mode === "dispose") f.scheduler.dispose();
+        else await vi.advanceTimersByTimeAsync(1000);
+        f.release();
+        await vi.advanceTimersByTimeAsync(120);
+        for (const item of candidates) {
+            const terminal = f.observe.mock.calls.filter(([s, stage]) => s === item && ["skipped", "cancelled"].includes(stage));
+            expect(terminal).toEqual([[item, "cancelled", mode === "cancel" ? "muted" : mode === "dispose" ? "disposed" : "deferred_expired"]]);
+        }
+        expect(f.calls.map((s) => s.id)).toEqual(["active"]);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each(["unknown", "overflow", "batch"])("falls back without leaving tentative decisions queued on incomplete passive traffic: %s", async (mode) => {
+    const f = setup({ busyFollowUp: { dedupeRead: true, minWeight: 999 } });
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        const old = incoming("old"),
+            current = incoming("current");
+        f.scheduler.schedule(old);
+        f.scheduler.schedule(current);
+        if (mode === "overflow") {
+            for (let i = 0; i < 255; i++) f.scheduler.noteBusyMessage("bot:group", incoming(String(i)), 1);
+        } else {
+            const item = stimulus("passive");
+            if (mode === "batch") item.payload.messageIds = ["a", "b"];
+            f.scheduler.noteBusyMessage("bot:group", item, 1);
+        }
+        f.confirmRead.get("bot:group")!(new Set(["old", "current"]));
+        f.release();
+        await vi.advanceTimersByTimeAsync(110);
+        expect(f.calls.map((s) => s.id)).toEqual(["active", "current"]);
+        expect(f.observe.mock.calls.filter(([s, stage]) => s === old && stage === "cancelled")).toEqual([[old, "cancelled", "debounce_replaced"]]);
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+
+it.each([true, false])("does not use expired signals to satisfy a fresh trigger threshold (dedupe: %s)", async (dedupeRead) => {
+    const f = setup({ busyFollowUp: { dedupeRead, minMessages: 2, minWeight: 8, maxWaitSeconds: 1 } });
+    try {
+        f.scheduler.schedule(incoming("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        const previous = incoming("old"),
+            current = incoming("new");
+        f.scheduler.schedule(previous, { weight: 10, directed: true });
+        await vi.advanceTimersByTimeAsync(600);
+        f.scheduler.schedule(current, { weight: 2, directed: false });
+        await vi.advanceTimersByTimeAsync(450);
+        f.release();
+        await vi.advanceTimersByTimeAsync(110);
+        expect(f.calls.map((s) => s.id)).toEqual(["active"]);
+        expect(f.observe).toHaveBeenCalledWith(current, "cancelled", "busy_below_threshold");
+        expect(vi.getTimerCount()).toBe(0);
     } finally {
         f.release();
         f.scheduler.dispose();

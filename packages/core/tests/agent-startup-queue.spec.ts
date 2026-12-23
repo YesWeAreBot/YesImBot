@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 
 import { AgentCore } from "../src/agent/agent-core";
 import { SystemOneEvaluator } from "../src/agent/typesafe";
+import { PromptService } from "../src/prompt/service";
 import { prepareHistoryReset } from "../src/world/history-reset";
 import { loggingStub } from "./helpers/yesimbot";
 
@@ -33,7 +34,12 @@ function fixture(pendingTriggerCapacity = 256) {
     };
     const core: any = new AgentCore(ctx, { pendingTriggerCapacity } as any, {
         logging: loggingStub(),
-        world: { stimulusOwnerId: "owner", isChannelAllowed: () => true, l2_manager: { getHistoryGeneration: () => generation } } as any,
+        world: {
+            stimulusOwnerId: "owner",
+            isChannelAllowed: () => true,
+            l1_manager: {},
+            l2_manager: { getHistoryGeneration: () => generation, watchHistory: () => () => {} },
+        } as any,
         model: { useChatGroup: () => ({}) } as any,
         prompt: { registerTemplate() {}, registerSnippet() {} } as any,
         tool: {} as any,
@@ -336,4 +342,123 @@ it("releases buffered completions on dispose even during reset", async () => {
     for (const listener of f.listeners.get("dispose") ?? []) listener();
     await reset.finish();
     expect(releaseCompletion).toHaveBeenCalledTimes(1);
+});
+
+it.each([
+    ["read", ""],
+    ["late", "B"],
+    ["delay-only", "A"],
+    ["dedupe-off", "A"],
+    ["muted", ""],
+    ["failed", "A"],
+    ["partial", "A"],
+    ["exhausted", "A"],
+    ["weight", "B"],
+    ["low", ""],
+    ["quote", "B"],
+    ["other-quote", ""],
+    ["no-trigger", ""],
+    ["skip", ""],
+] as const)("settles a busy user turn through AgentCore, rendering and action execution: %s", async (mode, expected) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const { core } = f;
+    const threshold = ["weight", "low", "quote", "other-quote", "no-trigger"].includes(mode);
+    const starts: string[][] = [];
+    const requests: string[] = [];
+    const history: any[] = [];
+    let deliveries = 0;
+    const emit = (id: string, atSelf = false, quote?: string) => {
+        const userId = `sender-${id}`;
+        const session = { ...schedulerSession(id), userId, elements: [], stripped: { atSelf }, ...(quote ? { quote: { user: { id: quote } } } : {}) };
+        history.push({ type: "message", id, content: `body-${id}`, sender: { id: userId }, elements: [], timestamp: new Date(), is_message: true });
+        for (const handler of f.listeners.get("agent/stimulus") ?? []) handler({ type: "user_message", session, payload: { messageIds: [id] } }, "owner");
+    };
+    try {
+        core.receiveStimulus = f.receive;
+        Object.assign(core.config, {
+            heartbeat: 2,
+            streamAction: false,
+            debounceMs: 2,
+            newMessageStrategy: mode === "skip" ? "skip" : "immediate",
+            prioritizeMentions: true,
+            busyFollowUp: mode === "delay-only" ? { delayMs: 2 } : { dedupeRead: mode !== "dedupe-off", ...(threshold ? { minWeight: 10 } : {}) },
+            systemTemplate: "test",
+            userTemplate: "{{#WORLD_STATE}}{{> agent.partial.world_state}}{{/WORLD_STATE}}",
+            contextInputBudgetTokens: 0,
+        });
+        f.ctx.debounce = (fn: (value: unknown) => void, delay: number) => {
+            let timer: ReturnType<typeof setTimeout>;
+            return Object.assign(
+                (value: unknown) => {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => fn(value), delay);
+                },
+                { dispose: () => clearTimeout(timer) },
+            );
+        };
+        core.worldState.isBotMuted = () => false;
+        core.willing.shouldReply = ({ messageId }: any) => ({
+            decision: messageId === "start" || (messageId === "B" && mode !== "no-trigger"),
+            probability: 0,
+            messageGain: messageId === "C" ? 9 : 2,
+        });
+        core.willing.handlePreReply = core.willing.handlePostReply = () => {};
+        core.promptService = core.processor.promptService = new PromptService(f.ctx, {} as any, loggingStub());
+        Object.assign(core.worldState.l1_manager, {
+            recordHeartbeat: async () => {},
+            recordThought: async () => {},
+            recordAction: async () => "action",
+            recordObservation: async () => {},
+        });
+        core.contextBuilder.build = async (s: any) => {
+            starts.push([s.session.messageId, s.session.userId, ...s.payload.messageIds]);
+            return {
+                toolSchemas: [],
+                memoryBlocks: [],
+                worldState: {
+                    channel: { platform: "qq", id: "g" },
+                    self: { id: "bot" },
+                    l1_working_memory: { processed_events: [], new_events: [...history] },
+                },
+            };
+        };
+        core.contextBuilder.buildMultimodalUserMessage = async (text: string) => text;
+        core.modelSwitcher.chat = async ({ messages }: any) => {
+            requests.push(messages[1].content);
+            const index = requests.length;
+            if (index === 1 && !threshold) emit("A", true);
+            if (index === 2 && mode === "failed") return { text: "not a valid plan" };
+            const actions = index === 2 && mode !== "exhausted" ? [{ function: "send_message", params: { message: "hello" } }] : [];
+            return { text: JSON.stringify({ thoughts: {}, actions, request_heartbeat: index === 1 || (index === 2 && mode === "exhausted") }) };
+        };
+        core.toolService.getTool = () => ({ parameters: () => ({}) });
+        core.toolService.invoke = async () => {
+            deliveries++;
+            if (mode === "muted") core.worldState.isBotMuted = () => true;
+            if (mode === "weight" || mode === "no-trigger") emit("C");
+            if (threshold || ["late", "delay-only", "dedupe-off", "muted", "skip"].includes(mode))
+                emit("B", false, mode === "quote" ? "bot" : mode === "other-quote" ? "other" : undefined);
+            return { status: mode === "partial" ? "error" : "success", metadata: { delivery: { messageIds: ["sent"] } } };
+        };
+        f.finish();
+        await core.start();
+        emit("start");
+        await vi.advanceTimersByTimeAsync(25);
+        const first = ["start", "sender-start", "start"];
+        expect(starts.slice(0, 2)).toEqual([first, first]);
+        expect(requests[1].includes("body-A")).toBe(!threshold);
+        expect(requests[1]).not.toContain("body-B");
+        expect(deliveries).toBe(mode === "failed" || mode === "exhausted" ? 0 : 1);
+        expect(starts.slice(2)).toEqual(expected ? [[expected, `sender-${expected}`, expected]] : []);
+        const targets = requests.slice(2).map((text) => {
+            const focus = text.split("<conversation_focus>")[1]?.split("</conversation_focus>")[0];
+            const { targetUserId, triggerMessageIds } = JSON.parse(focus ?? "{}");
+            return { targetUserId, triggerMessageIds };
+        });
+        expect(targets).toEqual(expected ? [{ targetUserId: `sender-${expected}`, triggerMessageIds: [expected] }] : []);
+    } finally {
+        core.scheduler.dispose();
+        vi.useRealTimers();
+    }
 });

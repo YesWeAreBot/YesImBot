@@ -120,7 +120,7 @@ export class PromptService extends YesImBotService<Config> {
      * @param initialScope - 用户在调用时传入的初始数据
      * @returns 一个 Promise，解析为最终渲染好的提示词字符串
      */
-    public async render(templateName: string, initialScope: Record<string, any> = {}): Promise<string> {
+    public async render(templateName: string, initialScope: Record<string, any> = {}, onMessageContent?: (item: object) => void): Promise<string> {
         const templateContent = this.templates.get(templateName);
         if (!templateContent) {
             throw new Error(`未找到模板 "${templateName}"`);
@@ -129,7 +129,7 @@ export class PromptService extends YesImBotService<Config> {
         const partials = Object.fromEntries(this.templates);
         const scope = await this.buildScope(initialScope, templateContent, partials);
 
-        return this.renderer.render(templateContent, scope, partials, { maxDepth: this.config.maxRenderDepth });
+        return this.renderer.render(templateContent, scope, partials, { maxDepth: this.config.maxRenderDepth, onMessageContent });
     }
 
     /** Prepare dynamic snippets once, then supply the selected model at dispatch. */

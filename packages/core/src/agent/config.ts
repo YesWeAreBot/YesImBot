@@ -245,6 +245,9 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
 });
 
 export interface BusyFollowUpConfig {
+    dedupeRead?: boolean;
+    minMessages?: number;
+    minWeight?: number;
     delayMs?: number;
     resetOn?: "none" | "eligible" | "any";
     priority?: "user" | "background";
@@ -315,6 +318,12 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             .default("skip")
             .description("正在回复时如何处理新消息"),
         busyFollowUp: Schema.object({
+            dedupeRead: Schema.boolean().default(false).description("同轮有效决策已看到全部待续接触发的正文时，不再补回。看见不代表已经回答。"),
+            minMessages: Schema.natural()
+                .min(1)
+                .max(256)
+                .description("忙时消息数门槛（含触发消息）。与权重满足任一即可；已触发的明确 @ 或引用机器人可直接通过。"),
+            minWeight: Schema.number().min(0.001).max(1000000).description("忙时消息意愿增量之和的门槛，留空不限制。仅筛选已有触发，不能单独唤醒。"),
             delayMs: Schema.natural().max(86400000).description("回复结束后的合并窗口（毫秒）。留空沿用预设，0 表示不额外等待。"),
             resetOn: Schema.union([
                 Schema.const("none").description("固定窗口，合并时不延长"),

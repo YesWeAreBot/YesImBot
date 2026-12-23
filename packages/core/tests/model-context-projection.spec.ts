@@ -38,18 +38,22 @@ async function prepare(
         self: { id: "bot" },
         l1_working_memory: { processed_events: processed, new_events: fresh },
     };
-    const processor = new HeartbeatProcessor(ctx, { userTemplate, contextInputBudgetTokens: budget, nativeToolCalling } as any, {
-        logging,
-        prompt,
-        model: {} as any,
-        tool: { getAvailableTools: () => [] } as any,
-        l1: {} as any,
-        world: {} as any,
-        contextBuilder: {
-            build: async () => ({ toolSchemas: [], memoryBlocks: [], worldState: world }),
-            buildMultimodalUserMessage: async (text: string) => text,
-        } as any,
-    });
+    const processor = new HeartbeatProcessor(
+        ctx,
+        { userTemplate, contextInputBudgetTokens: budget, nativeToolCalling, newMessageStrategy: "immediate", busyFollowUp: { dedupeRead: true } } as any,
+        {
+            logging,
+            prompt,
+            model: {} as any,
+            tool: { getAvailableTools: () => [] } as any,
+            l1: {} as any,
+            world: {} as any,
+            contextBuilder: {
+                build: async () => ({ toolSchemas: [], memoryBlocks: [], worldState: world }),
+                buildMultimodalUserMessage: async (text: string) => text,
+            } as any,
+        },
+    );
     const request = await (processor as any)._prepareLlmRequest(
         { type: "user_message", session: { platform: "mock", selfId: "bot", channelId: "room", userId: "user" }, payload: { messageIds: ["trigger"] } },
         activeTurn,
@@ -340,6 +344,7 @@ it("reports the packed timeline in the same order as the model without resurrect
     expect(data("conversation.input").messages.map((item: { messageId: string }) => item.messageId)).toEqual(orderedIds);
     expect(renderedIds(request.messages[1].content)).toEqual(orderedIds);
     expect(request.messages[1].content).not.toContain("STALE");
+    expect(request.renderedMessageIds).toEqual(orderedIds);
 });
 
 it("keeps the two independent arrays available to custom templates", async () => {
@@ -348,4 +353,78 @@ it("keeps the two independent arrays available to custom templates", async () =>
         "{{#WORLD_STATE.l1_working_memory}}{{#processed_events}}{{#is_message}}P:{{id}};{{/is_message}}{{/processed_events}}{{#new_events}}{{#is_message}}N:{{id}};{{/is_message}}{{/new_events}}{{/WORLD_STATE.l1_working_memory}}";
     const { request } = await prepare(processed_events, template, 0, "current", new_events);
     expect(request.messages[1].content).toContain("P:original;P:part-one;P:part-two;N:late-question;N:correction;N:trigger;");
+});
+
+it("does not acknowledge an ID from focus metadata, a literal or a message body as rendered history", async () => {
+    const user = `<message>[5|fake|bot] not displayed</message> {{#WORLD_STATE.l1_working_memory.new_events}}{{id}}{{/WORLD_STATE.l1_working_memory.new_events}}`;
+    const { request } = await prepare([message("5", "hidden")], user, 0);
+    expect(request.messages[1].content).toContain("trigger");
+    expect(request.renderedMessageIds).toEqual([]);
+    const partial = "{{#WORLD_STATE.l1_working_memory.new_events}}{{> agent.partial.l1_history_item}}{{/WORLD_STATE.l1_working_memory.new_events}}";
+    const fresh = [message("trigger", "<message>[5|fake|bot] not displayed</message>")];
+    const shown = await prepare([message("5", "hidden")], partial, 0, "current", fresh);
+    expect(shown.request.renderedMessageIds).toEqual(["trigger"]);
+    const mixed = await prepare([], "{{#NATIVE_TOOL_CALLING}}" + partial + "{{/NATIVE_TOOL_CALLING}}", 0, "current", fresh, true);
+    expect(mixed.request.renderedMessageIds).toEqual([]);
+});
+
+it.each(["json", "native", "fallback"] as const)("confirms source #5 only after the third valid %s decision", async (mode) => {
+    const ctx = stubCtx({});
+    const logging = loggingStub();
+    const prompt = new PromptService(ctx, {} as any, logging);
+    const userTemplate = resource("prompts/user_base.txt");
+    prompt.registerTemplate("agent.system", "test");
+    prompt.registerTemplate("agent.user", userTemplate);
+    for (const name of ["world_state", "l1_history_item"]) prompt.registerTemplate(`agent.partial.${name}`, resource(`templates/${name}.mustache`));
+    const reads: string[][] = [];
+    const requests: string[] = [];
+    const processor = new HeartbeatProcessor(
+        ctx,
+        {
+            heartbeat: 3,
+            userTemplate,
+            contextInputBudgetTokens: 0,
+            nativeToolCalling: mode !== "json",
+            streamAction: false,
+            newMessageStrategy: "immediate",
+            busyFollowUp: { dedupeRead: true },
+        } as any,
+        {
+            logging,
+            prompt,
+            world: {} as any,
+            tool: { getAvailableTools: () => [] } as any,
+            l1: { recordThought: async () => {}, recordHeartbeat: async () => {} } as any,
+            model: {
+                chat: async (options: any) => {
+                    requests.push(options.messages[1].content);
+                    if (mode === "native" && requests.length === 3)
+                        return { toolCalls: [{ toolName: "end_turn_without_reply", toolCallId: "quiet", args: "{}" }] };
+                    return { text: JSON.stringify({ thoughts: {}, actions: [], request_heartbeat: requests.length < 3 }) };
+                },
+            } as any,
+            contextBuilder: {
+                build: async () => ({
+                    toolSchemas: [],
+                    memoryBlocks: [],
+                    worldState: {
+                        channel: { platform: "mock", id: "room" },
+                        self: { id: "bot" },
+                        l1_working_memory: {
+                            processed_events: [],
+                            new_events: [message("trigger", "start"), ...(requests.length === 2 ? [message("5", "late")] : [])],
+                        },
+                    },
+                }),
+                buildMultimodalUserMessage: async (text: string) => text,
+            } as any,
+        },
+    );
+    await processor.runCycle(
+        { type: "user_message", session: { platform: "mock", channelId: "room", selfId: "bot", userId: "user" }, payload: { messageIds: ["trigger"] } } as any,
+        undefined,
+        (ids) => reads.push([...ids]),
+    );
+    expect(requests.map((text) => renderedIds(text).includes("5"))).toEqual([false, false, true]);
+    expect(reads).toEqual([["trigger", "5"]]);
 });

@@ -26,6 +26,7 @@ import { AgentResponse, AgentStimulus, WorldStateService } from "../world";
 import { InteractionManager } from "../world/interaction-manager";
 import { manualRecallOwners } from "../world/manual-recall";
 import { ActionExecutor, jsonPlanError, replyTurnOutcomeLabel, type ReplySilence, type ReplyTurnOutcome } from "./action-executor";
+import type { ConfirmRead } from "./busy-backlog";
 import { AgentBehaviorConfig, UserBaseTemplate } from "./config";
 
 export type { ReplyTurnOutcome } from "./action-executor";
@@ -39,7 +40,7 @@ const NATIVE_SYSTEM_PROMPT =
     "本轮启用原生工具调用。请通过工具接口执行动作，不要输出 JSON actions；需要先查询时，先调用查询工具，获得结果后下一轮再决策。使用 send_message 发送回复。决定沉默时仅调用 end_turn_without_reply，结束本轮。";
 const escapeMetadata = (value: unknown) => JSON.stringify(value).replace(/[<>&]/g, (character) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[character]!);
 
-type HeartbeatResult = { continue: boolean; replySent: boolean; failed?: boolean; silence?: ReplySilence };
+type HeartbeatResult = { renderedMessageIds?: string[]; continue: boolean; replySent: boolean; failed?: boolean; silence?: ReplySilence };
 
 /**
  * @description 负责执行 Agent 的核心“心跳”循环
@@ -82,7 +83,7 @@ export class HeartbeatProcessor {
      * 运行完整的 Agent 思考-行动周期
      * @returns 返回 true 如果至少有一次 send_message 成功
      */
-    public async runCycle(stimulus: AgentStimulus<any>, onOutcome?: (status: ReplyTurnOutcome) => void): Promise<boolean> {
+    public async runCycle(stimulus: AgentStimulus<any>, onOutcome?: (status: ReplyTurnOutcome) => void, confirmRead?: ConfirmRead): Promise<boolean> {
         const decisionId = (stimulus as AgentStimulus<any> & { decisionId?: string }).decisionId;
         const turnId =
             typeof decisionId === "string" && decisionId.length > 0 && decisionId.length <= 512 && !/\p{Cc}/u.test(decisionId) ? decisionId : uuidv4();
@@ -91,7 +92,7 @@ export class HeartbeatProcessor {
                 withConversationLog(current.session, turnId, () =>
                     withUsageScope(
                         { traceId: turnId, platform: current.session.platform, botId: current.session.selfId, target: current.session.channelId },
-                        () => withInteractionCycle(() => this.runTracedCycle(turnId, current, onOutcome)),
+                        () => withInteractionCycle(() => this.runTracedCycle(turnId, current, onOutcome, confirmRead)),
                     ),
                 );
             const memory = this.world?.l2_manager;
@@ -114,10 +115,16 @@ export class HeartbeatProcessor {
         }
     }
 
-    private async runTracedCycle(turnId: string, stimulus: AgentStimulus<any>, onOutcome?: (status: ReplyTurnOutcome) => void): Promise<boolean> {
+    private async runTracedCycle(
+        turnId: string,
+        stimulus: AgentStimulus<any>,
+        onOutcome?: (status: ReplyTurnOutcome) => void,
+        confirmRead?: ConfirmRead,
+    ): Promise<boolean> {
         // Admission belongs to this cycle, not to every heartbeat or to the caller's
         // reusable stimulus. Keep the initial context check before any model call.
         const cycleStimulus = { ...stimulus } as AgentStimulus<any> & { continuationRequired?: boolean };
+        const seen = confirmRead ? new Set<string>() : undefined;
         let shouldContinueHeartbeat = true;
         let heartbeatCount = 0;
         let success = false;
@@ -146,6 +153,7 @@ export class HeartbeatProcessor {
                     shouldContinueHeartbeat = result.continue;
                     success = success || result.replySent;
                     failed = result.failed === true;
+                    if (seen && !failed) for (const id of result.renderedMessageIds ?? []) seen.add(id);
                     silence = result.silence;
                 } else {
                     failed = true;
@@ -176,6 +184,8 @@ export class HeartbeatProcessor {
                   : "failed"
               : (silence ?? (success ? "sent" : "no_reply"));
         onOutcome?.(status);
+        // An unfinished plan, cancellation or partial delivery is not a settled decision.
+        if (seen?.size && !shouldContinueHeartbeat && !failed && status !== "cancelled" && !isReplyTurnCancelled()) confirmRead?.(seen);
         const durationMs = Date.now() - startedAt;
         this.logger.info?.(
             `回复轮次结束 · ${replyTurnOutcomeLabel[status]}${success && silence && status === silence ? " · 本轮已有发送确认" : ""} · ${durationMs}ms`,
@@ -190,7 +200,7 @@ export class HeartbeatProcessor {
     private async _prepareLlmRequest(
         stimulus: AgentStimulus<any>,
         activeTurnId?: string,
-    ): Promise<{ messages: Message[]; manualRecallIds: string[]; consumedSourceIds: string[]; fallbackMessages?: Message[] }> {
+    ): Promise<{ messages: Message[]; manualRecallIds: string[]; consumedSourceIds: string[]; renderedMessageIds?: string[]; fallbackMessages?: Message[] }> {
         // 1. 构建非消息部分的上下文
         this.logger.debug("构建回复上下文");
         const promptContext = await this.contextBuilder.build(stimulus);
@@ -267,7 +277,8 @@ export class HeartbeatProcessor {
         // 3. 渲染核心提示词文本
         this.logger.debug("渲染提示词");
         let textToolSchemas = promptContext.toolSchemas;
-        const render = async (worldState: FocusedWorldState) => {
+        const trackBodies = stimulus.type === "user_message" && this.config.newMessageStrategy !== "skip" && this.config.busyFollowUp?.dedupeRead === true;
+        const render = async (worldState: FocusedWorldState, final = false) => {
             view.TOOL_DEFINITION = view.NATIVE_TOOL_CALLING ? [] : prepareDataForTemplate(textToolSchemas);
             const { memoryBudgetReport, ...modelWorld } = projectWorldForModel(worldState).world as FocusedWorldState;
             modelWorld.conversationFocus = publicFocus as typeof focus;
@@ -282,7 +293,21 @@ export class HeartbeatProcessor {
             const renderModel = await this.promptService.prepareModelSystem?.(scope);
             const baseSystem = renderModel ? renderModel() : await this.promptService.render("agent.system", scope);
             let system = baseSystem;
-            let user = await this.promptService.render("agent.user", scope);
+            // Link only actual body expansions of this projection to their L1 IDs.
+            // Neither template literals nor untrusted content are parsed for message tags.
+            const shown = final && trackBodies ? new Set<string>() : undefined;
+            let onBody: ((item: object) => void) | undefined;
+            if (shown) {
+                const sources = new WeakMap<object, string>();
+                for (const { items } of scope.L1_TIMELINE) {
+                    for (const item of items) if (item.type === "message") sources.set(item, item.id);
+                }
+                onBody = (item) => {
+                    const id = sources.get(item);
+                    if (id) shown.add(id);
+                };
+            }
+            let user = await this.promptService.render("agent.user", scope, onBody);
             assertReplyTurn();
             // Custom templates also receive the derived routing metadata; values are escaped data.
             if (!this.config.userTemplate?.includes("CONVERSATION_FOCUS")) user += `\n<conversation_focus>${view.CONVERSATION_FOCUS}</conversation_focus>`;
@@ -303,7 +328,7 @@ export class HeartbeatProcessor {
                 user += `\n<topic_focus>${summary}</topic_focus>`;
             }
             const suffix = system.slice(baseSystem.length);
-            return { system, user, renderModel: renderModel && ((model: Parameters<typeof renderModel>[0]) => renderModel(model) + suffix) };
+            return { system, user, shown, renderModel: renderModel && ((model: Parameters<typeof renderModel>[0]) => renderModel(model) + suffix) };
         };
         const nativeTools = this.config.nativeToolCalling
             ? this.toolService.getAvailableTools(stimulus.session, undefined, "model").map((definition) => ({
@@ -373,7 +398,7 @@ export class HeartbeatProcessor {
         });
         this.logger.debug(`上下文裁剪 | ${JSON.stringify(packed.report)}`);
         promptContext.worldState = { ...packed.worldState, memoryBudgetReport: packed.report } as FocusedWorldState;
-        const rendered = await render(promptContext.worldState);
+        let rendered = await render(promptContext.worldState, true);
         const systemPrompt = rendered.system;
         const userPromptText = rendered.user;
 
@@ -392,7 +417,8 @@ export class HeartbeatProcessor {
             textToolSchemas = promptContext.toolSchemas.filter(
                 (schema) => !this.toolService.getTool || !!this.toolService.getTool(schema.name, stimulus.session, { attachedImageIds }),
             );
-            const filtered = await render(promptContext.worldState);
+            const filtered = await render(promptContext.worldState, true);
+            rendered = filtered;
             messages[0].content = filtered.system;
             if (filtered.renderModel) systemPromptRenderers.set(messages[0], filtered.renderModel);
             if (typeof userMessageContent === "string") messages[1].content = filtered.user;
@@ -404,6 +430,11 @@ export class HeartbeatProcessor {
             }
         }
 
+        // The multimodal builder must have retained the final user prompt.
+        const tail = typeof messages[1].content === "string" ? messages[1].content : userMessageContent.at(-1);
+        const finalText = typeof tail === "string" ? tail : tail?.type === "text" ? tail.text : undefined;
+        const shown = rendered.shown;
+        if (finalText !== rendered.user) shown?.clear();
         const l1 = promptContext.worldState.l1_working_memory;
         const manualRecallIds = [...manualRecallOwners([...l1.processed_events, ...l1.new_events])]
             .filter(([, owner]) => owner === undefined)
@@ -412,7 +443,9 @@ export class HeartbeatProcessor {
         let deferredFallback: typeof rendered.renderModel;
         if (this.config.nativeToolCalling) {
             view.NATIVE_TOOL_CALLING = false;
-            const fallback = await render(promptContext.worldState);
+            const fallback = await render(promptContext.worldState, true);
+            // The model switcher may send either protocol. Only their intersection is certain.
+            if (shown) for (const id of shown) if (!fallback.shown?.has(id)) shown.delete(id);
             deferredFallback = fallback.renderModel;
             fallbackMessages = [
                 { role: "system", content: fallback.system },
@@ -447,7 +480,7 @@ export class HeartbeatProcessor {
                 messages,
             });
         }
-        return { messages, manualRecallIds, consumedSourceIds, fallbackMessages };
+        return { messages, manualRecallIds, consumedSourceIds, fallbackMessages, ...(shown ? { renderedMessageIds: [...shown] } : {}) };
     }
 
     /**
@@ -464,7 +497,7 @@ export class HeartbeatProcessor {
         const channelId = conversationChannelId(session)!;
 
         // 步骤 1-4: 准备请求
-        const { messages, manualRecallIds, consumedSourceIds } = await this._prepareLlmRequest(stimulus, turnId);
+        const { messages, manualRecallIds, consumedSourceIds, renderedMessageIds } = await this._prepareLlmRequest(stimulus, turnId);
         const attachedImageIds = this.contextBuilder.getAttachedImageIds?.(messages) ?? [];
 
         this.logger.debug("调用主回复模型");
@@ -592,7 +625,13 @@ export class HeartbeatProcessor {
         const { replySent } = outcome;
         if (replySent) this.logger.debug("本次模型决策已发送回复");
         else this.logger.debug("本次模型决策结束 · 无已确认发送的回复");
-        return { continue: !outcome.stop && (response.request_heartbeat || outcome.retryRead), replySent, failed: outcome.failed, silence: outcome.silence };
+        return {
+            renderedMessageIds,
+            continue: !outcome.stop && (response.request_heartbeat || outcome.retryRead),
+            replySent,
+            failed: outcome.failed,
+            silence: outcome.silence,
+        };
     }
 
     /**
@@ -673,7 +712,7 @@ export class HeartbeatProcessor {
 
     private async performNativeHeartbeat(turnId: string, stimulus: AgentStimulus<any>, onReplySent: () => void): Promise<HeartbeatResult> {
         const session = stimulus.session;
-        const { messages, manualRecallIds, consumedSourceIds, fallbackMessages } = await this._prepareLlmRequest(stimulus, turnId);
+        const { messages, manualRecallIds, consumedSourceIds, fallbackMessages, renderedMessageIds } = await this._prepareLlmRequest(stimulus, turnId);
         const nativeMessages: Message[] = [
             ...messages,
             {
@@ -757,6 +796,7 @@ export class HeartbeatProcessor {
                         this.contextBuilder.getAttachedImageIds?.(messages) ?? [],
                     );
                     return {
+                        renderedMessageIds,
                         continue: !outcome.stop && (legacy.request_heartbeat || outcome.retryRead),
                         replySent: outcome.replySent,
                         failed: outcome.failed,
@@ -811,7 +851,7 @@ export class HeartbeatProcessor {
                         manualRecallIds,
                         consumedSourceIds,
                     );
-                    return { continue: false, replySent: false, silence: "explicit_silence" };
+                    return { renderedMessageIds, continue: false, replySent: false, silence: "explicit_silence" };
                 }
                 const definition = this.toolService.getTool(call.toolName, session, { attachedImageIds });
                 if (!definition) {
@@ -909,6 +949,7 @@ export class HeartbeatProcessor {
             recordResult: recordInteractionResult,
         });
         return {
+            renderedMessageIds,
             continue: !outcome.stop && (outcome.retryRead || !actions.some((action) => action.function === "send_message")),
             replySent: outcome.replySent,
             failed: outcome.failed,

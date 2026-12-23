@@ -55,6 +55,8 @@ const reasons = new Set([
     "scheduled_task",
     "reminder_invalidated",
     "deferred_queue_full",
+    "busy_already_read",
+    "busy_below_threshold",
     "deferred_expired",
     "assessment_replaced",
     "pause",
