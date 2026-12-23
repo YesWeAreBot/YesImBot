@@ -245,6 +245,7 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
 });
 
 export interface BusyFollowUpConfig {
+    draftMode?: "off" | "full" | "reference";
     beforeSendRefresh?: boolean;
     dedupeRead?: boolean;
     minMessages?: number;
@@ -319,6 +320,13 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             .default("skip")
             .description("正在回复时如何处理新消息"),
         busyFollowUp: Schema.object({
+            draftMode: Schema.union([
+                Schema.const("off").description("不提供草稿"),
+                Schema.const("full").description("展示未发送的全文和编号"),
+                Schema.const("reference").description("仅提供编号和分段数，不重复注入正文"),
+            ])
+                .default("off")
+                .description("仅在首次发送前复查时生效。允许复用、追加或替换一个分段；只在该次决策中有效。"),
             beforeSendRefresh: Schema.boolean()
                 .default(false)
                 .description("当前用户有新补充时，在首次发送前最多复查一次。占用剩余 heartbeat 次数，仅对复查覆盖的本人补充去重；skip 不生效。"),

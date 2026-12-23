@@ -279,6 +279,7 @@ it("exposes optional busy follow-up overrides in the reply panel and validates l
         capacity: 2,
         dedupeRead: true,
         beforeSendRefresh: true,
+        draftMode: "reference",
         minMessages: 2,
         minWeight: 1.5,
     };
@@ -287,6 +288,7 @@ it("exposes optional busy follow-up overrides in the reply panel and validates l
     const legacy = Config({ newMessageStrategy: "immediate", busyFollowUp: { delayMs: 2 } }).busyFollowUp;
     expect(legacy?.dedupeRead).toBe(false);
     expect(legacy?.beforeSendRefresh).toBe(false);
+    expect(legacy?.draftMode).toBe("off");
     expect(legacy?.minMessages).toBeUndefined();
     expect(legacy?.minWeight).toBeUndefined();
     expect(Config({ newMessageStrategy: "deferred", busyFollowUp: { resetOn: "eligible" } }).busyFollowUp?.capacity).toBeUndefined();
@@ -296,6 +298,7 @@ it("exposes optional busy follow-up overrides in the reply panel and validates l
         { minWeight: -1 },
         { dedupeRead: 2 },
         { beforeSendRefresh: 2 },
+        { draftMode: "unknown" },
         { delayMs: -1 },
         { capacity: 0 },
         { maxWaitSeconds: 0 },

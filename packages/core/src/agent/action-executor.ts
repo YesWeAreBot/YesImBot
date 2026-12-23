@@ -22,7 +22,7 @@ export const replyTurnOutcomeLabel: Record<ReplyTurnOutcome, string> = {
 };
 
 export interface SendCheckpoint {
-    beforeSend: (renderedIds?: readonly string[]) => Promise<boolean>;
+    beforeSend: (message: string, renderedIds?: readonly string[]) => Promise<boolean>;
     refreshed?: boolean;
     committed: boolean;
 }
@@ -132,7 +132,7 @@ export class ActionExecutor {
                     target_type == null &&
                     guild_id == null
                 ) {
-                    const refresh = await checkpoint.beforeSend(renderedIds);
+                    const refresh = await checkpoint.beforeSend(message, renderedIds);
                     assertReplyTurn();
                     if (refresh) {
                         checkpoint.refreshed = true;
