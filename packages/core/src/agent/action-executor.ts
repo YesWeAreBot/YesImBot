@@ -21,7 +21,14 @@ export const replyTurnOutcomeLabel: Record<ReplyTurnOutcome, string> = {
     empty_send: "合法空发送",
 };
 
+export interface SendCheckpoint {
+    beforeSend: (renderedIds?: readonly string[]) => Promise<boolean>;
+    refreshed?: boolean;
+    committed: boolean;
+}
+
 export interface ActionExecutionOutcome {
+    refresh?: boolean;
     replySent: boolean;
     retryRead: boolean;
     stop: boolean;
@@ -98,6 +105,8 @@ export class ActionExecutor {
             consumedSourceIds: string[];
             recordResult: (name: string, status: string) => void;
         },
+        checkpoint?: SendCheckpoint,
+        renderedIds?: readonly string[],
     ): Promise<ActionExecutionOutcome> {
         if (actions.length === 0) {
             this.logger.debug("无动作需要执行");
@@ -112,6 +121,25 @@ export class ActionExecutor {
         for (const action of actions) {
             if (!action.function) continue;
             assertReplyTurn();
+            // Only the final local text send may be withheld. Never split a write plan or invent an action receipt.
+            if (checkpoint && !checkpoint.committed && !checkpoint.refreshed && action === actions.at(-1) && action.function === "send_message") {
+                const { message, target, self_id, target_type, guild_id } = action.params;
+                if (
+                    typeof message === "string" &&
+                    message.split("<sep/>").some((part) => part.trim()) &&
+                    target == null &&
+                    self_id == null &&
+                    target_type == null &&
+                    guild_id == null
+                ) {
+                    const refresh = await checkpoint.beforeSend(renderedIds);
+                    assertReplyTurn();
+                    if (refresh) {
+                        checkpoint.refreshed = true;
+                        return { replySent: false, retryRead: false, stop: true, refresh: true };
+                    }
+                }
+            }
             const actionId = await this.interactionManager.recordAction(
                 turnId,
                 platform,
@@ -123,6 +151,7 @@ export class ActionExecutor {
             assertReplyTurn();
             const readOnly = this.isReadOnlyAction(action.function, session, action.params);
             if (!readOnly) sideEffectAttempted = true;
+            if (checkpoint && (!readOnly || action.function === "send_message")) checkpoint.committed = true;
             const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
             assertReplyTurn();
             native?.recordResult(action.function, result.status);

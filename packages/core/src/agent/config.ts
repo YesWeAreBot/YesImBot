@@ -245,6 +245,7 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
 });
 
 export interface BusyFollowUpConfig {
+    beforeSendRefresh?: boolean;
     dedupeRead?: boolean;
     minMessages?: number;
     minWeight?: number;
@@ -318,6 +319,9 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             .default("skip")
             .description("正在回复时如何处理新消息"),
         busyFollowUp: Schema.object({
+            beforeSendRefresh: Schema.boolean()
+                .default(false)
+                .description("当前用户有新补充时，在首次发送前最多复查一次。占用剩余 heartbeat 次数，仅对复查覆盖的本人补充去重；skip 不生效。"),
             dedupeRead: Schema.boolean().default(false).description("同轮有效决策已看到全部待续接触发的正文时，不再补回。看见不代表已经回答。"),
             minMessages: Schema.natural()
                 .min(1)

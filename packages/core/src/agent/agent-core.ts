@@ -404,7 +404,7 @@ export class AgentCore extends YesImBotService<Config> {
         this.scheduler = new StimulusScheduler(
             ctx,
             config,
-            async (stimulus, confirmRead) => {
+            async (stimulus, confirmRead, refresh) => {
                 const target = this.replyTarget(stimulus.session);
                 const token = this.replyControl.token(target);
                 const channelCid = replyKey(target);
@@ -466,6 +466,7 @@ export class AgentCore extends YesImBotService<Config> {
                                         cycle.status = status;
                                     },
                                     confirmRead,
+                                    refresh,
                                 ),
                             );
                         },
@@ -917,7 +918,7 @@ export class AgentCore extends YesImBotService<Config> {
                 if (
                     allowSchedule &&
                     this.config.newMessageStrategy !== "skip" &&
-                    (followUp?.minMessages != null || followUp?.minWeight != null) &&
+                    (followUp?.beforeSendRefresh || followUp?.minMessages != null || followUp?.minWeight != null) &&
                     this.scheduler.isBusy(channelCid)
                 ) {
                     const weight = result.messageGain ?? result.calculation?.effectiveGain ?? 0;
@@ -925,8 +926,8 @@ export class AgentCore extends YesImBotService<Config> {
                         !replyRule &&
                         ((allowed.includes("at") && isBotMention(session)) ||
                             (allowed.includes("quote") && !!session.selfId && session.quote?.user?.id === session.selfId));
-                    if (decision) busySignal = { weight, directed };
-                    else this.scheduler.noteBusyMessage(channelCid, stimulus, weight);
+                    if (decision) busySignal = { weight, directed, refreshAllowed: !replyRule };
+                    else if (!replyRule || !followUp.beforeSendRefresh) this.scheduler.noteBusyMessage(channelCid, stimulus, weight);
                 }
                 stimulus = { ...stimulus, continuationRequired: continued && !forcedMention && !result.decision };
                 this.recordDecision(stimulus, {

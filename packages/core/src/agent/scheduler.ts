@@ -5,12 +5,12 @@ import { withConversationLog } from "../logger/conversation";
 import { withConversationReport } from "../logger/conversation-report";
 import { AppError, ErrorDefinitions, handleError } from "../shared/errors";
 import { AgentStimulus } from "../world";
-import { BusyBacklog, type BusyCandidate, type BusySignal, type ConfirmRead } from "./busy-backlog";
+import { BusyBacklog, type BusyCandidate, type BusySignal, type ConfirmRead, type RefreshProbe } from "./busy-backlog";
 import { BusyFollowUp, followUpPolicy } from "./busy-follow-up";
 import { AgentBehaviorConfig } from "./config";
 import { isBotMention } from "./mention";
 
-type TaskCallback = (stimulus: AgentStimulus<any>, confirmRead?: ConfirmRead) => Promise<any>;
+type TaskCallback = (stimulus: AgentStimulus<any>, confirmRead?: ConfirmRead, refresh?: RefreshProbe) => Promise<any>;
 type WithDispose<T> = T & { dispose: () => void };
 
 /**
@@ -48,9 +48,16 @@ export class StimulusScheduler {
         this.trackBusyMessage(key, stimulus, weight);
     }
 
-    private trackBusyMessage(key: string, stimulus: AgentStimulus<any>, weight: number, candidate?: BusyCandidate, directed?: boolean) {
+    private trackBusyMessage(
+        key: string,
+        stimulus: AgentStimulus<any>,
+        weight: number,
+        candidate?: BusyCandidate,
+        directed?: boolean,
+        refreshAllowed?: boolean,
+    ) {
         const backlog = this.backlogs.get(key);
-        const state = backlog?.note(stimulus, weight, candidate, directed);
+        const state = backlog?.note(stimulus, weight, candidate, directed, refreshAllowed);
         if (state === "incomplete") {
             // Either ingress path can overflow. Keep the current slot and retire every alternate once.
             this.retireAlternates(key, "debounce_replaced");
@@ -197,7 +204,11 @@ export class StimulusScheduler {
         this.observe?.(stimulus, "running");
         this.logger.debug(`调度 · 开始执行 ${stimulus.type}`);
         try {
-            await this.taskCallback(stimulus, backlog?.confirmRead);
+            const refresh: RefreshProbe | undefined =
+                backlog && this.config.busyFollowUp?.beforeSendRefresh
+                    ? (seen, visible) => (this.backlogs.get(channelKey) === backlog ? backlog.refreshIds(seen, visible) : [])
+                    : undefined;
+            await this.taskCallback(stimulus, backlog?.confirmRead, refresh);
         } catch (error) {
             this.observe?.(stimulus, "failed", "exception");
             // 创建错误时附加调度堆栈
@@ -377,7 +388,7 @@ export class StimulusScheduler {
         const old = existing?.stimulus;
         const backlog = this.backlogs.get(key);
         const candidate = { stimulus, stack: new Error("Scheduling context stack").stack, receivedAt: Date.now() };
-        const state = this.trackBusyMessage(key, stimulus, signal?.weight ?? 0, candidate, signal?.directed);
+        const state = this.trackBusyMessage(key, stimulus, signal?.weight ?? 0, candidate, signal?.directed, signal?.refreshAllowed);
         if (state === "duplicate") {
             if (old !== stimulus) this.observe?.(stimulus, "skipped", "debounce_replaced");
             return;

@@ -4,9 +4,11 @@ import type { AgentBehaviorConfig, BusyFollowUpConfig } from "./config";
 export interface BusySignal {
     weight: number;
     directed: boolean;
+    refreshAllowed?: boolean;
 }
 
-export type ConfirmRead = (messageIds: ReadonlySet<string>) => void;
+export type RefreshProbe = (seen: ReadonlySet<string>, visible?: ReadonlySet<string>) => string[];
+export type ConfirmRead = (messageIds: ReadonlySet<string>, reviewed?: ReadonlySet<string>) => void;
 
 export interface BusyCandidate {
     stimulus: AgentStimulus<any>;
@@ -14,7 +16,7 @@ export interface BusyCandidate {
     receivedAt: number;
 }
 
-type Entry = BusySignal & { receivedAt: number; trigger: boolean; read: boolean; candidate?: BusyCandidate };
+type Entry = BusySignal & { sameAuthor: boolean; receivedAt: number; trigger: boolean; read: boolean; candidate?: BusyCandidate };
 
 /** Owned by one running user turn. Never infer coverage from time, order, or another turn. */
 export class BusyBacklog {
@@ -23,23 +25,30 @@ export class BusyBacklog {
     static begin(config: AgentBehaviorConfig, owner: AgentStimulus<any>): BusyBacklog | undefined {
         const options = config.busyFollowUp;
         if (owner.type !== "user_message" || config.newMessageStrategy === "skip" || !options) return;
-        if (!options.dedupeRead && options.minMessages == null && options.minWeight == null) return;
-        return new BusyBacklog(owner, options);
+        if (!options.beforeSendRefresh && !options.dedupeRead && options.minMessages == null && options.minWeight == null) return;
+        return new BusyBacklog(owner, options, config.newMessageStrategy === "deferred" ? (config.deferredMaxWaitSeconds ?? 180) : Infinity);
     }
 
     private constructor(
         readonly owner: AgentStimulus<any>,
         private readonly options: BusyFollowUpConfig,
+        private readonly defaultWait: number,
     ) {}
 
     get collecting(): boolean {
-        return !!this.options.dedupeRead;
+        return !!(this.options.beforeSendRefresh || this.options.dedupeRead);
     }
 
     /** Retain a session only for a schedulable candidate, never for passive traffic. */
-    note(item: AgentStimulus<any>, weight: number, candidate?: BusyCandidate, directed = false): "duplicate" | "tracked" | "incomplete" | undefined {
+    note(
+        item: AgentStimulus<any>,
+        weight: number,
+        candidate?: BusyCandidate,
+        directed = false,
+        refreshAllowed = true,
+    ): "duplicate" | "tracked" | "incomplete" | undefined {
         if (item.type !== "user_message" || item.channelCid !== this.owner.channelCid) return;
-        if (!candidate && this.options.minMessages == null && this.options.minWeight == null) return;
+        if (!candidate && !this.options.beforeSendRefresh && this.options.minMessages == null && this.options.minWeight == null) return;
         const ids: unknown = item.payload?.messageIds;
         const id = ids == null ? item.session?.messageId : Array.isArray(ids) && ids.length === 1 ? ids[0] : undefined;
         if (typeof id !== "string" || !id.trim() || id.length > 512 || (item.session?.messageId && item.session.messageId !== id)) {
@@ -51,6 +60,11 @@ export class BusyBacklog {
                 return "incomplete";
             }
             entry = {
+                sameAuthor:
+                    refreshAllowed &&
+                    !!this.owner.session?.userId &&
+                    item.session?.userId === this.owner.session.userId &&
+                    item.historyGeneration === this.owner.historyGeneration,
                 receivedAt: candidate?.receivedAt ?? Date.now(),
                 weight: Number.isFinite(weight) ? Math.max(0, weight) : 0,
                 trigger: false,
@@ -80,9 +94,31 @@ export class BusyBacklog {
         }
     }
 
-    readonly confirmRead: ConfirmRead = (ids) => {
-        if (!this.options.dedupeRead) return;
-        for (const [id, item] of this.entries) if (ids.has(id)) item.read = true;
+    /** Probe only; read acknowledgement waits for a completed decision. */
+    readonly refreshIds: RefreshProbe = (seen, visible) => {
+        if (!this.options.beforeSendRefresh) return [];
+        const { minMessages, minWeight, maxWaitSeconds } = this.options;
+        const seconds = maxWaitSeconds ?? this.defaultWait;
+        const cutoff = Date.now() - seconds * 1000;
+        const ids: string[] = [];
+        let weight = 0,
+            directed = false;
+        for (const [id, item] of this.entries) {
+            if ((visible && !visible.has(id)) || !item.sameAuthor || item.receivedAt <= cutoff || seen.has(id) || id === this.owner.session.messageId) continue;
+            ids.push(id);
+            weight += item.weight;
+            directed ||= item.directed;
+        }
+        if (!directed && (minMessages != null || minWeight != null) && ids.length < (minMessages ?? Infinity) && weight < (minWeight ?? Infinity)) return [];
+        return ids;
+    };
+
+    readonly confirmRead: ConfirmRead = (ids, reviewed) => {
+        if (!this.collecting) return;
+        for (const [id, item] of this.entries) {
+            const covered = this.options.dedupeRead || (item.sameAuthor && reviewed?.has(id));
+            if (covered && ids.has(id)) item.read = true;
+        }
     };
 
     reset(): void {

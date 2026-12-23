@@ -462,3 +462,209 @@ it.each([
         vi.useRealTimers();
     }
 });
+
+it.each([
+    "partial-view",
+    "full-view",
+    "unreviewed",
+    "mixed-authors",
+    "refresh-only",
+    "reset-during-render",
+    "muted-during-render",
+    "json",
+    "native",
+    "fallback",
+    "stream",
+    "generation",
+    "silent",
+    "flood",
+    "other",
+    "disabled",
+    "skip",
+    "budget",
+    "write",
+    "prior-write",
+    "explicit-target",
+    "hidden",
+    "empty",
+    "threshold",
+    "already-seen",
+    "passive",
+    "failed-refresh",
+] as const)("checks fresh input before committing a send: %s", async (mode) => {
+    vi.useFakeTimers();
+    const f = fixture();
+    const { core } = f;
+    const native = mode === "native" || mode === "fallback";
+    const refresh = [
+        "full-view",
+        "mixed-authors",
+        "refresh-only",
+        "json",
+        "native",
+        "fallback",
+        "stream",
+        "generation",
+        "silent",
+        "flood",
+        "passive",
+        "failed-refresh",
+    ].includes(mode);
+    const cancelled = mode === "reset-during-render" || mode === "muted-during-render";
+    const requests: string[] = [];
+    const invoked: string[] = [];
+    const records: string[] = [];
+    const history: any[] = [];
+    const starts: string[][] = [];
+    const emit = (id: string, userId = "owner") => {
+        const session = { ...schedulerSession(id), userId, elements: [], stripped: { atSelf: false } };
+        history.push({ type: "message", id, content: `body-${id}`, sender: { id: userId }, elements: [], timestamp: new Date(), is_message: true });
+        for (const handler of f.listeners.get("agent/stimulus") ?? []) handler({ type: "user_message", session, payload: { messageIds: [id] } }, "owner");
+    };
+    try {
+        core.receiveStimulus = f.receive;
+        Object.assign(core.config, {
+            heartbeat: mode === "budget" ? 1 : 4,
+            streamAction: mode === "stream",
+            nativeToolCalling: native,
+            debounceMs: 2,
+            newMessageStrategy: mode === "skip" ? "skip" : "immediate",
+            busyFollowUp: {
+                dedupeRead: !["mixed-authors", "refresh-only", "unreviewed"].includes(mode),
+                beforeSendRefresh: mode !== "disabled",
+                ...(mode === "threshold" ? { minMessages: 3 } : ["partial-view", "full-view"].includes(mode) ? { minMessages: 2 } : {}),
+            },
+            systemTemplate: "test",
+            userTemplate: mode === "hidden" ? "NO_HISTORY" : "{{#WORLD_STATE}}{{> agent.partial.world_state}}{{/WORLD_STATE}}",
+            contextInputBudgetTokens: 0,
+        });
+        f.ctx.debounce = (fn: (value: unknown) => void, delay: number) => {
+            let timer: ReturnType<typeof setTimeout>;
+            return Object.assign(
+                (value: unknown) => {
+                    clearTimeout(timer);
+                    timer = setTimeout(() => fn(value), delay);
+                },
+                { dispose: () => clearTimeout(timer) },
+            );
+        };
+        core.worldState.isBotMuted = () => false;
+        core.willing.shouldReply = ({ messageId }: any) => ({
+            decision: messageId === "start" || messageId === "other-user" || (messageId === "late" && mode !== "passive"),
+            probability: 0,
+            messageGain: 1,
+        });
+        core.willing.handlePreReply = core.willing.handlePostReply = () => {};
+        core.promptService = core.processor.promptService = new PromptService(f.ctx, {} as any, loggingStub());
+        Object.assign(core.worldState.l1_manager, {
+            recordHeartbeat: async () => {},
+            recordThought: async () => {},
+            recordAction: async (_turn: string, _platform: string, _channel: string, a: any) => {
+                records.push(a.params.message ?? a.function);
+                return "action";
+            },
+            recordObservation: async (actionId: string, _platform: string, _channel: string, observation: any) => {
+                if (observation.function === "lookup")
+                    history.push({
+                        ...observation,
+                        actionId,
+                        type: "agent_observation",
+                        is_agent_observation: true,
+                        timestamp: new Date(),
+                        result: "QUERY_RESULT_ONCE",
+                    });
+            },
+        });
+        core.contextBuilder.build = async (item: any) => {
+            starts.push([item.session.messageId, item.session.userId, ...item.payload.messageIds]);
+            if (starts.length === 2 && mode === "reset-during-render") {
+                const reset = prepareHistoryReset(f.ctx as any, { type: "all" });
+                f.clearHistory();
+                void reset.ready.then(() => reset.finish());
+            }
+            if (starts.length === 2 && mode === "muted-during-render") core.worldState.isBotMuted = () => true;
+            return {
+                toolSchemas: [],
+                memoryBlocks: [],
+                worldState: {
+                    channel: { platform: "qq", id: "g" },
+                    self: { id: "bot" },
+                    l1_working_memory: { processed_events: [], new_events: history.filter((item) => mode !== "partial-view" || item.id !== "missing") },
+                },
+            };
+        };
+        core.contextBuilder.buildMultimodalUserMessage = async (text: string) => text;
+        core.toolService.getAvailableTools = () => [];
+        core.toolService.getTool = (name: string) => ({ parameters: () => ({}), readOnly: name === "lookup" });
+        core.toolService.invoke = async (name: string, params: any) => {
+            invoked.push(params.message ?? name);
+            if (name === "lookup" && ["partial-view", "full-view"].includes(mode)) emit("missing");
+            if (name === "lookup" && mode === "mixed-authors") emit("other-user", "other");
+            if (name === "lookup" && !["already-seen", "unreviewed"].includes(mode)) emit("late", mode === "other" ? "other" : "owner");
+            return { status: "success", metadata: { intentionalSilence: params.message === "  " } };
+        };
+        core.modelSwitcher.chat = async ({ messages, validation }: any) => {
+            requests.push(messages[1].content);
+            const i = requests.length;
+            if (i === 1 && ["generation", "already-seen", "unreviewed"].includes(mode)) emit("late");
+            if (i === 2 && mode === "flood") emit("again");
+            if (i === 2 && mode === "failed-refresh") return { text: "invalid" };
+            const read = { function: "lookup", params: {} };
+            const write = { function: "write", params: {} };
+            const send = {
+                function: "send_message",
+                params: { message: mode === "empty" ? "  " : "old", ...(mode === "explicit-target" ? { target: "other" } : {}) },
+            };
+            const revised = { function: "send_message", params: { message: "fresh" } };
+            const more = i === 1 && ["prior-write", "already-seen", "unreviewed"].includes(mode);
+            let actions: any[] = [];
+            if (i === 1) {
+                if (more) actions = [mode === "prior-write" ? write : read];
+                else if (mode === "generation") actions = [send];
+                else actions = mode === "write" ? [write, read, send] : [read, send];
+            } else if (i === 2 && mode === "prior-write") actions = [read, send];
+            else if (i === 2 && ["already-seen", "unreviewed"].includes(mode)) actions = [send];
+            else if (i === 2 && refresh && mode !== "silent") actions = [revised];
+            if (mode === "native")
+                return { toolCalls: actions.map((a, index) => ({ toolName: a.function, toolCallId: `call-${i}-${index}`, args: JSON.stringify(a.params) })) };
+            const text = JSON.stringify({ thoughts: {}, actions, request_heartbeat: more });
+            validation?.validator(text, true);
+            return { text };
+        };
+        f.finish();
+        await core.start();
+        emit("start");
+        await vi.advanceTimersByTimeAsync(40);
+        const calls = mode === "generation" ? [] : mode === "write" || mode === "prior-write" ? ["write", "lookup"] : ["lookup"];
+        if (!cancelled && !["silent", "failed-refresh"].includes(mode)) calls.push(refresh ? "fresh" : mode === "empty" ? "  " : "old");
+        expect(invoked).toEqual(calls);
+        expect(records).toEqual(calls);
+        const reviews = requests.filter((text) => text.includes("<before_send_refresh>"));
+        expect(reviews).toHaveLength(refresh ? 1 : 0);
+        expect(reviews.map((text) => text.includes("body-late"))).toEqual(refresh ? [true] : []);
+        expect(reviews.map((text) => text.split("QUERY_RESULT_ONCE").length - 1)).toEqual(refresh ? [mode === "generation" ? 0 : 1] : []);
+        expect(requests[0]).not.toContain("body-late");
+        const followUps = starts.filter(([id]) => id !== "start");
+        const separate = [
+            "partial-view",
+            "unreviewed",
+            "mixed-authors",
+            "other",
+            "disabled",
+            "budget",
+            "write",
+            "prior-write",
+            "explicit-target",
+            "hidden",
+            "empty",
+            "failed-refresh",
+        ].includes(mode);
+        const lateId = mode === "mixed-authors" ? "other-user" : "late";
+        expect(followUps).toEqual(separate ? [[lateId, mode === "other" || mode === "mixed-authors" ? "other" : "owner", lateId]] : []);
+        expect(requests).toHaveLength(1 + Number(refresh) + Number(separate) + Number(["prior-write", "already-seen", "unreviewed"].includes(mode)));
+        expect(vi.getTimerCount()).toBe(0);
+    } finally {
+        core.scheduler.dispose();
+        vi.useRealTimers();
+    }
+});
