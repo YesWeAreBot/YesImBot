@@ -34,7 +34,16 @@ import { IExtension, ToolCallResult, ToolDefinition, ToolSchema, ToolExecutionCo
 
 const backgroundToolChoices = new WeakMap<object, Map<ToolService, ToolDefinition[]>>();
 
-/** Model-facing status only; the complete receipt remains separate audit data. */
+function invalidatedInvocation(metadata?: ToolCallResult["metadata"]): ToolCallResult {
+    return Failed(
+        {
+            name: "ToolInvalidatedError",
+            message: "Tool invocation cancelled, service stopped or authorization revoked; already submitted external work cannot be recalled.",
+            retryable: false,
+        },
+        metadata,
+    );
+}
 /**
  * ToolService
  * 负责注册、管理和提供所有扩展和工具。
@@ -51,7 +60,8 @@ export class ToolService extends YesImBotService<Config> {
     private outputOwnerContext?: Context;
 
     private tools: Map<string, ToolDefinition> = new Map();
-    private schemaStopped = false;
+    private stopped = false;
+    private readonly unregisterHistoryReset: () => void;
     private readonly toolOwners = new Map<string, { definition: ToolDefinition; context: Context }>();
     private readonly executions = new Set<AbortController>();
     private readonly outputProducers = new Map<string, { definition: ToolDefinition; result: ToolCallResult; expiresAt: number; owner: ToolOutputOwner }>();
@@ -71,7 +81,7 @@ export class ToolService extends YesImBotService<Config> {
         this._logger = deps.logging.getLogger("[工具管理器]");
         this.promptService = deps.prompt;
         this.updateBackgroundToolSchema();
-        registerHistoryResetParticipant(ctx, {
+        this.unregisterHistoryReset = registerHistoryResetParticipant(ctx, {
             prepare: (scope) => {
                 const matches = (owner: ToolOutputOwner) =>
                     "type" in scope
@@ -87,11 +97,16 @@ export class ToolService extends YesImBotService<Config> {
     }
 
     public async stop() {
-        this.background?.dispose();
-        for (const controller of this.executions) controller.abort(new Error("Tool service stopped"));
-        this.outputProducers.clear();
-        this.schemaStopped = true;
-        this.updateBackgroundToolSchema();
+        if (!this.stopped) {
+            this.stopped = true;
+            this.unregisterHistoryReset();
+            this.background?.dispose();
+            for (const controller of this.executions) controller.abort(new Error("Tool service stopped"));
+            this.outputProducers.clear();
+            this.updateBackgroundToolSchema();
+        }
+        // Every overlapping stop waits for the same local storage queue.
+        await this.outputStore?.drain();
     }
 
     public async start() {
@@ -475,7 +490,7 @@ export class ToolService extends YesImBotService<Config> {
         const identity = schema._data ?? schema;
         let instances = backgroundToolChoices.get(identity);
         if (!instances) backgroundToolChoices.set(identity, (instances = new Map()));
-        if (this.schemaStopped) instances.delete(this);
+        if (this.stopped) instances.delete(this);
         else
             instances.set(
                 this,
@@ -545,6 +560,7 @@ export class ToolService extends YesImBotService<Config> {
     }
 
     public async invoke(functionName: string, params: Record<string, unknown>, session?: Session, toolContext?: ToolExecutionContext): Promise<ToolCallResult> {
+        if (this.stopped) return invalidatedInvocation();
         const group = this.getTool(functionName, session, toolContext);
         if (group?.actionAliases) {
             let validated: Record<string, unknown>;
@@ -570,6 +586,8 @@ export class ToolService extends YesImBotService<Config> {
         const admin = session?.argv?.command?.name === "tool.invoke" || toolContext?.invocationActor === "admin";
         const run = functionName === "send_message" && toolContext?.actionId && !admin ? () => withModelMessageOrigin(execute) : execute;
         let result = await (conversationLogPrefix() ? run() : withConversationLog(session, toolContext?.requestId, run));
+        assertReplyTurn();
+        if (this.stopped) return invalidatedInvocation(result.metadata);
         if (session && functionName !== "tool_output_read" && result.status === "success" && result.result !== undefined) {
             try {
                 const text = JSON.stringify(result.result, (_key, value) => {
@@ -607,6 +625,7 @@ export class ToolService extends YesImBotService<Config> {
             }
         }
         assertReplyTurn();
+        if (this.stopped) return invalidatedInvocation(result.metadata);
         if (scopedBackground) {
             try {
                 capture?.assertCurrent();
@@ -679,10 +698,11 @@ export class ToolService extends YesImBotService<Config> {
                 }
             } catch (error) {
                 assertReplyTurn();
-                this._logger.warn(`工具结果事件投递失败：${String(error)}`);
+                if (!this.stopped) this._logger.warn(`工具结果事件投递失败：${String(error)}`);
             }
         }
         assertReplyTurn();
+        if (this.stopped) return invalidatedInvocation(result.metadata);
         if (result.result?.kind === "tool-output-resource") {
             try {
                 capture?.assertCurrent();
@@ -728,6 +748,8 @@ export class ToolService extends YesImBotService<Config> {
             JSON.stringify([session.platform, session.selfId, session.channelId, sessionChannelType(session), session.userId, session.guildId]);
         const original = binding();
         const assertCurrent = () => {
+            if (this.stopped) throw new Error("Tool service stopped");
+            assertReplyTurn();
             if (
                 !owner.platform ||
                 !owner.selfId ||
@@ -867,14 +889,7 @@ export class ToolService extends YesImBotService<Config> {
                 );
             }
             assertReplyTurn();
-            return Failed(
-                {
-                    name: "ToolInvalidatedError",
-                    message: "Tool invocation cancelled or authorization revoked; already submitted external work cannot be recalled.",
-                    retryable: false,
-                },
-                metadata,
-            );
+            return invalidatedInvocation(metadata);
         } finally {
             activeSignal = undefined;
             clearTimeout(timer);
@@ -950,7 +965,7 @@ export class ToolService extends YesImBotService<Config> {
 
     public getTool(name: string, session?: Session, toolContext?: ToolExecutionContext): ToolDefinition | undefined {
         const tool = this.tools.get(name);
-        if (!tool || this.schemaStopped) return undefined;
+        if (!tool || this.stopped) return undefined;
         const available = tool.isAvailable?.(toolContext);
         if (available === false || typeof available === "string") return undefined;
         if (session) {
@@ -977,7 +992,7 @@ export class ToolService extends YesImBotService<Config> {
     }
 
     public getAvailableTools(session?: Session, toolContext?: ToolExecutionContext, audience?: "model"): ToolDefinition[] {
-        if (this.schemaStopped) return [];
+        if (this.stopped) return [];
         return Array.from(this.tools.values())
             .filter((tool) => this.getTool(tool.name, session, toolContext) === tool)
             .filter((tool) => {

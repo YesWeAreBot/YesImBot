@@ -205,6 +205,8 @@ export class BackgroundTools {
             async (signal, reportProgress) => {
                 const target = { platform: session.platform, channelId: conversationChannelId(session)!, channelType: sessionChannelType(session)! };
                 const unwatch = this.world.l2_manager.watchHistory(target, () => this.registry.invalidate(context.owner, "来源历史已清除"));
+                // An ignored abort may never reach finally. The registry still owns the execution slot.
+                signal.addEventListener("abort", unwatch, { once: true });
                 try {
                     context.assertCurrent();
                     return await withReplyTurn(
@@ -226,7 +228,8 @@ export class BackgroundTools {
                         () => false,
                     );
                 } finally {
-                    unwatch();
+                    signal.removeEventListener("abort", unwatch);
+                    if (!signal.aborted) unwatch();
                 }
             },
             valid,

@@ -6,6 +6,7 @@ import { expect, it, onTestFinished, vi } from "vitest";
 import { Config } from "../src/config";
 import type { BackgroundCompletionPayload } from "../src/extension/background-tools";
 import { ToolService } from "../src/extension/service";
+import { historyCoordinator } from "../src/world/history-coordinator";
 import { SemanticMemoryManager } from "../src/world/l2-semantic-memory";
 import { loggingStub } from "./helpers/yesimbot";
 
@@ -230,4 +231,37 @@ it("honors a reset from another manager on the same database without invalidatin
     expect(cleared).not.toContain("left-old");
     expect(cleared).toContain("清除");
     expect(kept).toContain("right-current");
+});
+
+it.each(["cancel", "timeout", "clear", "stop", "return"])("detaches only the current history watcher on %s without waiting for ignored work", async (end) => {
+    const f = await fixture();
+    const invalidations = historyCoordinator(f.ctx.database).invalidations;
+    const unwatch = f.history.watchHistory({ platform: f.other.platform, channelId: f.other.channelId! }, () => {});
+    const before = new Set(invalidations);
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+        const task = f.background.start(f.session, "lookup", { value: "slow" }, undefined, undefined, "prefetch");
+        await f.running.wait;
+        expect(invalidations.size).toBe(before.size + 1);
+        if (end === "cancel") f.background.cancel(f.session, task.id);
+        if (end === "timeout") await vi.advanceTimersByTimeAsync(f.tools.config.backgroundTools!.timeoutMs + 1);
+        if (end === "clear") await f.clearRoom();
+        if (end === "stop") await Promise.all([f.tools.stop(), f.tools.stop()]);
+        if (end === "return") {
+            f.finish.open();
+            await vi.advanceTimersByTimeAsync(0);
+        }
+        expect(f.signal()?.aborted).toBe(end !== "return");
+        expect.soft(invalidations.size).toBe(before.size);
+        await vi.advanceTimersByTimeAsync(5001);
+        expect.soft([...invalidations]).toEqual([...before]);
+        f.finish.open();
+        await vi.advanceTimersByTimeAsync(0);
+        expect([...invalidations]).toEqual([...before]);
+        expect(f.completions).toHaveLength(0);
+    } finally {
+        f.finish.open();
+        unwatch();
+        vi.useRealTimers();
+    }
 });

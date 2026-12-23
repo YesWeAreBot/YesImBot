@@ -80,3 +80,16 @@ describe("tool output immutable resources", () => {
         ).rejects.toThrow("cleared");
     });
 });
+
+it("rechecks a stale writer before sweeping another boot's resources", async () => {
+    const old = await store();
+    const fresh = new ToolOutputStore(dirs.at(-1)!);
+    const receipt = await fresh.save('"fresh"', owner, () => {});
+    let checks = 0;
+    await expect(
+        old.save('"stale"', owner, () => {
+            if (++checks > 1) throw new Error("stopped during directory scan");
+        }),
+    ).rejects.toThrow(/stopped/);
+    await expect(fresh.read(receipt.uri, owner, 0, 20, () => {})).resolves.toMatchObject({ text: '"fresh"' });
+});
