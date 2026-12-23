@@ -263,11 +263,14 @@ export class BackgroundTools {
         const result = this.query(session, id, toolContext);
         const tasks: TaskSnapshot[] = "tasks" in result ? result.tasks : [result];
         for (const task of tasks) {
+            // A concurrent submission can prune the context during revision validation.
+            // Keep the original history fence even if the task itself is evicted.
+            const context = this.contexts.get(task.id);
             const definition = this.tools.getTool(task.tool, session);
-            if (!definition || !session) throw new Error("后台任务工具已停用或权限已撤销");
+            if (!context || !definition || !session) throw new Error("后台任务工具已停用或权限已撤销");
             if (task.result && definition.isResultCurrent && !(await definition.isResultCurrent(task.result as ToolCallResult, session)))
                 throw new Error("后台任务结果已过期或权限已撤销");
-            this.contexts.get(task.id)?.assertCurrent();
+            context.assertCurrent();
             if (this.tools.getTool(task.tool, session) !== definition) throw new Error("后台任务工具已停用或权限已撤销");
         }
         return result;
