@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-import { h } from "koishi";
+import { h, Schema } from "koishi";
 import { expect, it, vi } from "vitest";
 
 import { PromptContextBuilder } from "../src/agent/context-builder";
@@ -77,7 +77,11 @@ function fixture() {
         (_provider, id) => models.find((item) => item.id === id),
         logging,
     );
-    const tool: any = { getToolSchemas: () => [], invoke: async () => ({ status: "success", result: "lookup completed" }) };
+    const tool: any = {
+        getToolSchemas: () => [],
+        getTool: (name: string) => (name === "lookup" ? { name, parameters: Schema.object({}) } : undefined),
+        invoke: async () => ({ status: "success", result: "lookup completed" }),
+    };
     const asset: any = {
         getInfo: vi.fn<(id: string) => Promise<any>>(async (id: string) => ({ id, mime: "image/png" })),
         read: vi.fn<() => Promise<string>>(async () => "data:image/png;base64,cGl4ZWxz"),

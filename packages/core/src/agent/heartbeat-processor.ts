@@ -580,13 +580,14 @@ export class HeartbeatProcessor {
         this.logger.debug(`Token 用量 · 输入 ${prompt_tokens} · 输出 ${completion_tokens}`);
 
         const response = this.parseAndValidateResponse(llmRawResponse, conversationCid(session));
-        if (!response) {
-            this.logger.error("模型输出解析或校验失败 · 结束本次模型决策");
+        // A tool can disappear between candidate validation and the final model response.
+        if (!response || this.jsonActionError(response, session, attachedImageIds)) {
+            this.logger.error("模型输出解析或工具计划校验失败 · 结束本次模型决策");
             return null;
         }
         recordConversationReport("model.parsed", { turnId, ...response });
         await this.interactionManager.recordThought(turnId, platform, channelId, response.thoughts, manualRecallIds, consumedSourceIds);
-        const outcome = await this.executeActions(turnId, session, response.actions, onReplySent, attachedImageIds);
+        const outcome = await this.getActionExecutor().executeActions(turnId, session, response.actions, onReplySent, attachedImageIds);
         const { replySent } = outcome;
         if (replySent) this.logger.debug("本次模型决策已发送回复");
         else this.logger.debug("本次模型决策结束 · 无已确认发送的回复");
@@ -632,7 +633,7 @@ export class HeartbeatProcessor {
         return data as Omit<AgentResponse, "observations">;
     }
 
-    private jsonActionError(plan: AgentResponse, session: Session, attachedImageIds: readonly string[]): string | undefined {
+    private jsonActionError(plan: Pick<AgentResponse, "actions">, session: Session, attachedImageIds: readonly string[]): string | undefined {
         for (const [index, action] of plan.actions.entries()) {
             const tool = this.toolService.getTool(action.function, session, { attachedImageIds });
             if (!tool) return `actions[${index}].function is unavailable: ${action.function}.`;
@@ -737,7 +738,7 @@ export class HeartbeatProcessor {
                     }
                 }
                 const legacy = toolMarkup ? null : this.parseAndValidateResponse(response, conversationCid(session), false);
-                if (legacy && !this.jsonActionError(legacy as AgentResponse, session, attachedImageIds)) {
+                if (legacy && !this.jsonActionError(legacy, session, attachedImageIds)) {
                     recordConversationReport("model.parsed", { turnId, ...legacy });
                     await this.interactionManager.recordThought(
                         turnId,
@@ -747,7 +748,7 @@ export class HeartbeatProcessor {
                         manualRecallIds,
                         consumedSourceIds,
                     );
-                    const outcome = await this.executeActions(
+                    const outcome = await this.getActionExecutor().executeActions(
                         turnId,
                         session,
                         legacy.actions,
@@ -901,82 +902,21 @@ export class HeartbeatProcessor {
                 content: "上一轮工具调用校验失败，整批工具均未执行。请根据工具定义和错误反馈修正调用，补齐必填参数；不要重复原先无效的调用标识。",
             });
         }
-        let replySent = false;
-        let sideEffectAttempted = false;
-        for (const action of actions) {
-            assertReplyTurn();
-            const actionId = await this.interactionManager.recordAction(
-                turnId,
-                session.platform,
-                conversationChannelId(session)!,
-                action,
-                manualRecallIds,
-                consumedSourceIds,
-            );
-            assertReplyTurn();
-            const readOnly = this.isReadOnlyAction(action.function, session, action.params);
-            if (!readOnly) sideEffectAttempted = true;
-            const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
-            recordInteractionResult(action.function, result.status);
-            assertReplyTurn();
-            if (
-                action.function === "send_message" &&
-                result.metadata?.intentionalSilence !== true &&
-                (result.status === "success" || result.metadata?.delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()))
-            ) {
-                replySent = true;
-                onReplySent();
-            }
-            await this.recordToolObservation(actionId, session, {
-                turnId,
-                ...action,
-                status: result.status,
-                result: result.result,
-                error: result.error,
-                metadata: result.metadata,
-            });
-            if (action.function === "send_message" && result.status === "success" && result.metadata?.intentionalSilence === true)
-                return { continue: false, replySent, silence: "empty_send" };
-            if (result.status !== "success") {
-                this.logger.warn(
-                    `工具失败 | 工具: ${action.function} | 类型: ${result.error?.code ?? result.error?.name ?? "ToolError"} | ${result.error?.message ?? "未知错误"}`,
-                );
-                return { continue: readOnly && !sideEffectAttempted, replySent, failed: true };
-            }
-        }
-        return { continue: !actions.some((action) => action.function === "send_message"), replySent };
+        const outcome = await this.getActionExecutor().executeActions(turnId, session, actions, onReplySent, attachedImageIds, {
+            manualRecallIds,
+            consumedSourceIds,
+            recordResult: recordInteractionResult,
+        });
+        return {
+            continue: !outcome.stop && (outcome.retryRead || !actions.some((action) => action.function === "send_message")),
+            replySent: outcome.replySent,
+            failed: outcome.failed,
+            silence: outcome.silence,
+        };
     }
 
     private getActionExecutor(): ActionExecutor {
         return (this.actionExecutor ??= new ActionExecutor(this.logger, this.toolService, this.interactionManager, this.world));
-    }
-
-    private invokeAction(
-        turnId: string,
-        action: { function: string; params: Record<string, unknown> },
-        session: Session,
-        attachedImageIds: readonly string[] = [],
-        actionId?: string,
-    ) {
-        return this.getActionExecutor().invokeAction(turnId, action, session, attachedImageIds, actionId);
-    }
-
-    private isReadOnlyAction(name: string, session: Session, params: Record<string, unknown>) {
-        return this.getActionExecutor().isReadOnlyAction(name, session, params);
-    }
-
-    private recordToolObservation(actionId: string, session: Session, observation: any) {
-        return this.getActionExecutor().recordToolObservation(actionId, session, observation);
-    }
-
-    private executeActions(
-        turnId: string,
-        session: Session,
-        actions: AgentResponse["actions"],
-        onReplySent: () => void,
-        attachedImageIds: readonly string[] = [],
-    ) {
-        return this.getActionExecutor().executeActions(turnId, session, actions, onReplySent, attachedImageIds);
     }
 }
 

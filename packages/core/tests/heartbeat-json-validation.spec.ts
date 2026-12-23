@@ -98,7 +98,7 @@ async function fixture(stream: boolean, outputs: string[]) {
         await tools.stop();
         await rm(baseDir, { recursive: true, force: true });
     });
-    return { requests, invocations, run: () => processor.runCycle({ session: { platform: "test", channelId: "group" } } as any) };
+    return { tools, switcher, requests, invocations, run: () => processor.runCycle({ session: { platform: "test", channelId: "group" } } as any) };
 }
 
 for (const stream of [false, true]) {
@@ -132,3 +132,25 @@ for (const stream of [false, true]) {
         expect(f.invocations).toEqual(["noop"]);
     });
 }
+
+it.each([false, true])("rejects the whole JSON plan if a later tool disappears after model validation (stream: %s)", async (stream) => {
+    const f = await fixture(stream, [
+        plan([
+            { function: "send_message", params: { message: "must not send" } },
+            { function: "noop", params: {} },
+        ]),
+    ]);
+    const chat = f.switcher.chat.bind(f.switcher);
+    let validated = false;
+    f.switcher.chat = async (...args) => {
+        const response = await chat(...args);
+        validated = true;
+        f.tools.unregisterTool("noop");
+        return response;
+    };
+    const sent = await f.run();
+    expect(validated).toBe(true);
+    expect(f.requests).toHaveLength(1);
+    expect(f.invocations).toEqual([]);
+    expect(sent).toBe(false);
+});

@@ -1,3 +1,4 @@
+import { Schema } from "koishi";
 import { afterEach, expect, it, vi } from "vitest";
 
 import { PromptContextBuilder } from "../src/agent/context-builder";
@@ -59,6 +60,7 @@ function cycleFixture(afterUpdate: () => void = () => {}) {
     };
     const tool: any = {
         getToolSchemas: () => [],
+        getTool: (name: string) => (["conversation_state_update", "send_message"].includes(name) ? { name, parameters: Schema.object({}) } : undefined),
         invoke: async (name: string, params: any) => {
             if (name === "conversation_state_update") afterUpdate();
             else deliveries.push(params.content);

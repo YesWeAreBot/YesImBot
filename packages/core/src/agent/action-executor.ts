@@ -55,7 +55,7 @@ export class ActionExecutor {
         private readonly world: WorldStateService,
     ) {}
 
-    public async invokeAction(
+    private async invokeAction(
         turnId: string,
         action: { function: string; params: Record<string, unknown> },
         session: Session,
@@ -68,12 +68,12 @@ export class ActionExecutor {
         return result;
     }
 
-    public isReadOnlyAction(name: string, session: Session, params: Record<string, unknown>): boolean {
+    private isReadOnlyAction(name: string, session: Session, params: Record<string, unknown>): boolean {
         const tool = this.toolService.getTool?.(name, session);
         return isReadOnlyTool(tool, params);
     }
 
-    public async recordToolObservation(actionId: string, session: Session, observation: any): Promise<void> {
+    private async recordToolObservation(actionId: string, session: Session, observation: any): Promise<void> {
         const write = () => this.interactionManager.recordObservation(actionId, session.platform, conversationChannelId(session)!, observation);
         const generation = observation.result?.historyGeneration;
         if (!Number.isSafeInteger(generation)) return write();
@@ -92,6 +92,12 @@ export class ActionExecutor {
         actions: AgentResponse["actions"],
         onReplySent: () => void,
         attachedImageIds: readonly string[] = [],
+        // JSON records consumption on the thought; native calls have no separate thought.
+        native?: {
+            manualRecallIds: string[];
+            consumedSourceIds: string[];
+            recordResult: (name: string, status: string) => void;
+        },
     ): Promise<ActionExecutionOutcome> {
         if (actions.length === 0) {
             this.logger.debug("无动作需要执行");
@@ -103,15 +109,23 @@ export class ActionExecutor {
         let replySent = false;
         let sideEffectAttempted = false;
 
-        for await (const action of actions) {
+        for (const action of actions) {
             if (!action.function) continue;
             assertReplyTurn();
-            const actionId = await this.interactionManager.recordAction(turnId, platform, channelId, action);
+            const actionId = await this.interactionManager.recordAction(
+                turnId,
+                platform,
+                channelId,
+                action,
+                native?.manualRecallIds,
+                native?.consumedSourceIds,
+            );
             assertReplyTurn();
             const readOnly = this.isReadOnlyAction(action.function, session, action.params);
             if (!readOnly) sideEffectAttempted = true;
             const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
             assertReplyTurn();
+            native?.recordResult(action.function, result.status);
             if (
                 action.function === "send_message" &&
                 result.metadata?.intentionalSilence !== true &&
@@ -123,6 +137,7 @@ export class ActionExecutor {
             await this.recordToolObservation(actionId, session, {
                 turnId,
                 function: action.function,
+                ...(native ? { params: action.params } : {}),
                 status: result.status,
                 result: result.result,
                 error: result.error,

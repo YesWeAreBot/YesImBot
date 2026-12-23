@@ -458,3 +458,56 @@ it("preserves the image-read failure rather than calling the vision provider", a
     });
     expect(f.model.chat).not.toHaveBeenCalled();
 });
+
+it("keeps confirmed sends on caller cancellation between paragraphs", async () => {
+    const f = setup();
+    const controller = new AbortController();
+    const invocation = f.tools.invoke("send_message", { message: "one<sep/>two" }, f.session, { signal: controller.signal });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(f.bot.sendMessage).toHaveBeenCalledTimes(1);
+    controller.abort();
+    expect(await invocation).toMatchObject({
+        status: "error",
+        error: { name: "ToolInvalidatedError", retryable: false },
+        metadata: { delivery: { messageIds: ["id"], sentMessages: 1, totalMessages: 2 } },
+    });
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(f.bot.sendMessage).toHaveBeenCalledTimes(1);
+});
+
+it.each(["timeout", "cancel", "parent", "stop", "success"])("closes foreground metadata publication on %s even for detached work", async (end) => {
+    const f = setup();
+    const controller = new AbortController();
+    const reportMetadata = vi.fn<(metadata: Record<string, unknown>) => void>();
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+        release = resolve;
+    });
+    f.tools.registerTool({
+        name: "delayed_progress",
+        description: "test",
+        parameters: Schema.object({}),
+        execute: async ({ toolContext }) => {
+            toolContext?.reportMetadata?.({ step: "started" });
+            const late = gate.then(() => toolContext?.reportMetadata?.({ step: "late" }));
+            if (end !== "success") await late;
+            return { status: "success" };
+        },
+    });
+    const run = () => f.tools.invoke("delayed_progress", {}, f.session, { signal: end === "cancel" ? controller.signal : undefined, reportMetadata });
+    const invocation = end === "parent" ? withReplyTurn(() => true, run, controller.signal) : run();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(reportMetadata).toHaveBeenCalledWith({ step: "started" });
+    if (end === "timeout") await vi.advanceTimersByTimeAsync(10000);
+    if (end === "cancel" || end === "parent") controller.abort();
+    if (end === "stop") await f.tools.stop();
+    const [settled] = await Promise.allSettled([invocation]);
+    expect(settled).toMatchObject(
+        end === "parent"
+            ? { status: "rejected", reason: { name: "AbortError" } }
+            : { status: "fulfilled", value: { status: end === "success" ? "success" : "error" } },
+    );
+    release();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(reportMetadata).toHaveBeenCalledTimes(1);
+});

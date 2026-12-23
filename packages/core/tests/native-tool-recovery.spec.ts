@@ -21,7 +21,7 @@ function setup(responses: any[], config: Record<string, unknown> = {}) {
     const invoke = vi.fn<(...args: any[]) => Promise<any>>(async () => ({ status: "success" }));
     const definitions = [
         { name: "send_message", description: "send", parameters: Schema.object({ message: Schema.string().required() }) },
-        { name: "lookup", description: "lookup", parameters: Schema.object({ action: Schema.string().required() }) },
+        { name: "lookup", description: "lookup", readOnly: true, parameters: Schema.object({ action: Schema.string().required() }) },
     ];
     const processor = new HeartbeatProcessor(stubCtx({ logging: { getLogger: () => logger } }), { heartbeat: 1, nativeToolCalling: true, ...config } as any, {
         model: {
@@ -78,12 +78,21 @@ it("bounds malformed response correction and reports the classified failure only
     expect(errors).toContain("LLM.OUTPUT_PARSING_FAILED");
     expect(JSON.stringify(f.logger.error.mock.calls)).not.toContain("DO_NOT_LOG");
 });
-it("does not retry or replay a batch after actual execution has started", async () => {
-    const f = setup([{ toolCalls: [call("send_message", { message: "once" }), call("lookup", { action: "read" }, "lookup")] }]);
+it.each(["native", "json", "fallback"])("settles a %s send followed by a failed read once, without retrying the batch", async (mode) => {
+    const actions = [
+        { function: "send_message", params: { message: "once" } },
+        { function: "lookup", params: { action: "read" } },
+    ];
+    const response =
+        mode === "native"
+            ? { toolCalls: actions.map((action, index) => call(action.function, action.params, String(index))) }
+            : { text: JSON.stringify({ thoughts: {}, actions, request_heartbeat: true }) };
+    const f = setup([response], { nativeToolCalling: mode !== "json", streamAction: false, heartbeat: 3 });
     f.invoke.mockImplementationOnce(async () => ({ status: "success" })).mockImplementationOnce(async () => ({ status: "error" }));
     expect(await f.run()).toBe(true);
     expect(f.requests).toHaveLength(1);
-    expect(f.invoke).toHaveBeenCalledTimes(2);
+    expect(f.invoke.mock.calls.map(([name]) => name)).toEqual(["send_message", "lookup"]);
+    expect(f.onOutcome).toHaveBeenCalledTimes(1);
     expect(f.onOutcome).toHaveBeenCalledWith("partial_delivery");
 });
 it("preserves successful legacy JSON responses without a native retry", async () => {

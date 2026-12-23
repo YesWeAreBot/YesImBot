@@ -820,10 +820,14 @@ export class ToolService extends YesImBotService<Config> {
             timeoutMs = Math.min(timeoutMs, Math.max(1, toolContext.deadline - Date.now()));
         timeoutMs = Math.min(timeoutMs, 2147483647);
         let metadata: ToolCallResult["metadata"];
+        let activeSignal: AbortSignal | undefined;
         const reportMetadata = (update: NonNullable<ToolCallResult["metadata"]>) => {
+            if (!activeSignal) return;
+            // Encoders flush confirmed IDs synchronously on abort. Keep the final
+            // snapshot, but stop forwarding updates to a cancelled caller.
             // Retain a snapshot, never a mutable reference that late work can rewrite.
             metadata = structuredClone(update);
-            toolContext?.reportMetadata?.(structuredClone(update));
+            if (!activeSignal.aborted) toolContext?.reportMetadata?.(structuredClone(metadata));
         };
         let timedOut = false;
         const timer = setTimeout(() => {
@@ -835,13 +839,15 @@ export class ToolService extends YesImBotService<Config> {
         try {
             return await withReplyTurnGuard(
                 () => this.getTool(functionName, session, toolContext) === tool,
-                () =>
-                    this.runToolAttempts(tool, functionName, validatedParams, session?.bot ? guardReplySession(session) : session, {
+                () => {
+                    activeSignal = replyTurnSignal();
+                    return this.runToolAttempts(tool, functionName, validatedParams, session?.bot ? guardReplySession(session) : session, {
                         ...toolContext,
-                        signal: replyTurnSignal(),
+                        signal: activeSignal,
                         deadline: Date.now() + timeoutMs,
                         reportMetadata,
-                    }),
+                    });
+                },
                 AbortSignal.any(signals),
             );
         } catch {
@@ -861,12 +867,16 @@ export class ToolService extends YesImBotService<Config> {
                 );
             }
             assertReplyTurn();
-            return Failed({
-                name: "ToolInvalidatedError",
-                message: "Tool invocation cancelled or authorization revoked; already submitted external work cannot be recalled.",
-                retryable: false,
-            });
+            return Failed(
+                {
+                    name: "ToolInvalidatedError",
+                    message: "Tool invocation cancelled or authorization revoked; already submitted external work cannot be recalled.",
+                    retryable: false,
+                },
+                metadata,
+            );
         } finally {
+            activeSignal = undefined;
             clearTimeout(timer);
             this.executions.delete(controller);
         }
