@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { Config } from "../src/config";
-import { BackgroundTaskRegistry } from "../src/extension/background-tasks";
+import { BackgroundTaskRegistry, type BackgroundTaskSettlement } from "../src/extension/background-tasks";
 import { normalizeLoggerName } from "../src/logger";
 import { ModelService } from "../src/model/service";
 import { InMemoryCosineVectorAdapter } from "../src/world/l2-semantic-memory";
@@ -21,21 +21,21 @@ describe("v3-dev remediation regressions", () => {
     });
 
     it("protects pending continuation background tasks from LRU eviction until released", async () => {
-        const settled: string[] = [];
+        const settled: BackgroundTaskSettlement[] = [];
         const registry = new BackgroundTaskRegistry({ maxConcurrent: 4, maxRetained: 1, timeoutMs: 5000, settlement: "request" }, (event) => {
-            settled.push(event.requestId);
+            settled.push(event);
         });
         try {
             registry.start("owner-1", "req-resume", "web_search", async () => ({ ok: true }), undefined, undefined, true);
             registry.sealRequest("owner-1", "req-resume");
             await new Promise((resolve) => setTimeout(resolve, 20));
-            expect(settled).toEqual(["req-resume"]);
+            expect(settled.map((event) => event.requestId)).toEqual(["req-resume"]);
 
             expect(() => registry.start("owner-1", "req-2", "web_search", async () => ({ ok: true }))).toThrow(
                 "Background task retained history limit reached",
             );
 
-            registry.releaseContinuation("owner-1", "req-resume");
+            registry.releaseContinuation(settled[0]);
             const next = registry.start("owner-1", "req-2", "web_search", async () => ({ ok: true }));
             expect(next.requestId).toBe("req-2");
         } finally {

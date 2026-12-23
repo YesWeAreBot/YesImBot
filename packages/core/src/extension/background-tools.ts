@@ -37,8 +37,7 @@ export class BackgroundTools {
         {
             contexts: TaskContext[];
             consumed: boolean;
-            taskIds: string[];
-            requestId: string;
+            event: BackgroundTaskSettlement;
             results?: Array<ToolCallResult | undefined>;
             snapshot?: {
                 requestId: string;
@@ -113,6 +112,10 @@ export class BackgroundTools {
             throw new Error("后台任务需要已启用的有效会话");
         if (session.isDirect && !session.userId) throw new Error("私聊会话缺少用户身份");
         if (!this.ctx.filter(session) || !this.world.isChannelAllowed(session)) throw new Error("当前会话无后台任务访问权限");
+        return this.ownerKey(session);
+    }
+
+    private ownerKey(session: Session): string {
         return JSON.stringify([...conversationOwner(session, session.selfId), sessionChannelType(session), session.isDirect ? session.userId : ""]);
     }
 
@@ -279,22 +282,21 @@ export class BackgroundTools {
 
     private settle(event: BackgroundTaskSettlement) {
         const contexts = event.taskIds.map((id) => this.contexts.get(id));
-        if (this.stopped || contexts.some((context) => !context)) return;
+        if (this.stopped || contexts.some((context) => !context || context.purpose !== "resume")) {
+            this.registry.releaseContinuation(event);
+            return;
+        }
         const owned = contexts as TaskContext[];
         try {
             owned.forEach((context) => context.assertCurrent());
         } catch {
-            this.registry.releaseContinuation(event.owner, event.requestId);
-            return;
-        }
-        if (owned.some((context) => context.purpose !== "resume")) {
-            this.registry.releaseContinuation(event.owner, event.requestId);
+            this.registry.releaseContinuation(event);
             return;
         }
         const session = owned[0].session;
         const token = {};
         const payload = { taskIds: [...event.taskIds], requestId: event.requestId, outcome: event.outcome, [completionToken]: token };
-        this.completions.set(token, { contexts: owned, consumed: false, taskIds: [...event.taskIds], requestId: event.requestId });
+        this.completions.set(token, { contexts: owned, consumed: false, event });
         this.ctx.emit(
             session,
             "agent/stimulus",
@@ -303,53 +305,55 @@ export class BackgroundTools {
         );
     }
 
-    public isCompletionCurrent(session: Session, payload: unknown): boolean {
-        if (!payload || typeof payload !== "object") return false;
-        const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload);
-        if (!completion || this.stopped) return false;
-        try {
-            return completion.contexts.every((context) => {
-                context.assertCurrent();
-                return context.owner === this.owner(session);
-            });
-        } catch {
-            return false;
-        }
-    }
-    public releaseCompletion(session: Session | undefined, payload: unknown): void {
+    private tokenOf(payload: unknown) {
         if (!payload || typeof payload !== "object") return;
-        const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload);
-        if (completion) {
-            this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+        return (payload as { [completionToken]?: object })[completionToken];
+    }
+
+    private currentCompletion(session: Session, payload: unknown) {
+        const token = this.tokenOf(payload);
+        const completion = token && this.completions.get(token);
+        if (!completion || this.stopped) return;
+        try {
+            if (this.owner(session) !== completion.event.owner) return;
+            for (const context of completion.contexts) context.assertCurrent();
+            return completion;
+        } catch {
             return;
-        }
-        const requestId = (payload as Partial<BackgroundCompletionPayload>).requestId;
-        if (session && typeof requestId === "string" && requestId) {
-            try {
-                this.registry.releaseContinuation(this.owner(session), requestId);
-            } catch {
-                /* Session may already be invalidated. */
-            }
         }
     }
 
+    public isCompletionCurrent(session: Session, payload: unknown): boolean {
+        return !!this.currentCompletion(session, payload);
+    }
+
+    public releaseCompletion(session: Session | undefined, payload: unknown): void {
+        const token = this.tokenOf(payload);
+        if (!session || !token) return;
+        const completion = this.completions.get(token);
+        // Discard must still work after access is revoked, but never for a different owner.
+        if (!completion || this.ownerKey(session) !== completion.event.owner) return;
+        this.completions.delete(token);
+        this.registry.releaseContinuation(completion.event);
+    }
+
     public consumeCompletion(session: Session, payload: BackgroundCompletionPayload) {
-        if (!this.isCompletionCurrent(session, payload)) {
+        const completion = this.currentCompletion(session, payload);
+        if (!completion) {
             this.releaseCompletion(session, payload);
             return;
         }
-        const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
         if (completion.consumed) return;
         completion.consumed = true;
         return true;
     }
 
     public async readContinuation(session: Session, payload: BackgroundCompletionPayload) {
-        if (!this.isCompletionCurrent(session, payload)) {
+        const completion = this.currentCompletion(session, payload);
+        if (!completion) {
             this.releaseCompletion(session, payload);
             throw new Error("后台任务续接已失效");
         }
-        const completion = this.completions.get((payload as { [completionToken]?: object })[completionToken] ?? payload)!;
         if (completion.snapshot) {
             const copy = structuredClone(completion.snapshot);
             await Promise.all(
@@ -362,14 +366,14 @@ export class BackgroundTools {
                     }
                 }),
             );
-            if (!this.isCompletionCurrent(session, payload)) throw new Error("后台任务续接已失效");
+            if (this.currentCompletion(session, payload) !== completion) throw new Error("后台任务续接已失效");
             return copy;
         }
         const source = completion.contexts[0].session;
-        const limit = Math.min(1500, Math.floor(6000 / completion.taskIds.length));
+        const limit = Math.min(1500, Math.floor(6000 / completion.event.taskIds.length));
         const results: Array<ToolCallResult | undefined> = [];
         const tasks = await Promise.all(
-            completion.taskIds.map(async (id, index) => {
+            completion.event.taskIds.map(async (id, index) => {
                 const context = completion.contexts[index];
                 const task = this.registry.query(context.owner, id);
                 const result = task.result as ToolCallResult | undefined;
@@ -396,12 +400,12 @@ export class BackgroundTools {
                 };
             }),
         );
-        if (!this.isCompletionCurrent(session, payload)) {
-            this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+        if (this.currentCompletion(session, payload) !== completion) {
+            this.registry.releaseContinuation(completion.event);
             throw new Error("后台任务续接已失效");
         }
         const snapshot = {
-            requestId: completion.requestId,
+            requestId: completion.event.requestId,
             originalMessageId: source.messageId,
             requesterId: source.userId,
             originalMessage: source.content?.slice(0, 1200),
@@ -409,7 +413,8 @@ export class BackgroundTools {
         };
         completion.results = results;
         completion.snapshot = snapshot;
-        this.registry.releaseContinuation(completion.contexts[0].owner, completion.requestId);
+        // Later heartbeats can revalidate the snapshot until the turn retires the token.
+        this.registry.releaseContinuation(completion.event);
         return structuredClone(snapshot);
     }
 

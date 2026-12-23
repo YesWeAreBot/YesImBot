@@ -7,7 +7,7 @@ import { CoreUtilConfigSchema } from "../src/extension/builtin/core-util/config"
 import { ToolService } from "../src/extension/service";
 import { loggingStub } from "./helpers/yesimbot";
 
-async function fixture(enabled = true, maxConcurrent = 4) {
+async function fixture(enabled = true, maxConcurrent = 4, maxRetained = 20) {
     const ctx = new Context();
     let allowed = true,
         generation = 0;
@@ -38,7 +38,7 @@ async function fixture(enabled = true, maxConcurrent = 4) {
             settlement: "request",
             willingness: { succeeded: 2, failed: 0, cancelled: 0 },
             maxConcurrent,
-            maxRetained: 20,
+            maxRetained,
             timeoutMs: 5000,
         },
     };
@@ -626,4 +626,74 @@ it("resumes with the original caller and scoped results while an independent pre
     wait.resolve();
     await drain();
     expect(f.completions).toHaveLength(1);
+});
+
+it.each(["serialized", "wrong-session", "old-request"])("protects a pending continuation against release via %s", async (mode) => {
+    const f = await fixture(true, 1, 1);
+    add(f, async ({ value }: { value: string }) => ({ status: "success", result: value }));
+    const background = f.tools.background!;
+    const complete = async (value: string) => {
+        background.start(f.session, "read_slow", { value }, "same");
+        background.sealRequest(f.session, "same");
+        await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+        return f.completions.shift().s.payload;
+    };
+    const readThenEvict = async () => {
+        const old = await complete("old");
+        expect((await background.readContinuation(f.session, old)).tasks[0].resultPreview).toBe("old");
+        const spacer = background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch");
+        await vi.waitFor(() => expect(background.query(f.session, spacer.id)).toMatchObject({ state: "succeeded" }));
+        return old;
+    };
+    const previous = mode === "old-request" ? await readThenEvict() : undefined;
+    const current = await complete("new");
+    if (mode === "wrong-session") {
+        const other = f.bot.session({ type: "message", channel: { id: "7", type: 0 }, guild: { id: "-2002" }, user: { id: "u" } });
+        background.consumeCompletion(other, current);
+    } else {
+        background.releaseCompletion(f.session, previous ?? JSON.parse(JSON.stringify(current)));
+    }
+    expect(() => background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch")).toThrow(/retained history limit/);
+    expect(background.consumeCompletion(f.session, current)).toBe(true);
+    expect((await background.readContinuation(f.session, current)).tasks[0].resultPreview).toBe("new");
+    expect(background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch").id).toBeTruthy();
+});
+
+it("does not readmit a discarded completion from a scheduler copy", async () => {
+    const f = await fixture(true, 1, 1);
+    add(f, async () => ({ status: "success" }));
+    const background = f.tools.background!;
+    background.start(f.session, "read_slow", {});
+    await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+    const original = f.completions[0].s.payload;
+    background.releaseCompletion(f.session, { ...original });
+    expect(background.consumeCompletion(f.session, original)).toBeUndefined();
+    expect(background.isCompletionCurrent(f.session, original)).toBe(false);
+    expect(background.start(f.session, "read_slow", {}).id).toBeTruthy();
+});
+
+it("retires an admitted completion if discarded while validating the result", async () => {
+    const f = await fixture(true, 1, 1);
+    const revision = deferred();
+    const check = vi.fn<() => Promise<boolean>>(() => revision.promise);
+    f.tools.registerTool({
+        name: "read_slow",
+        description: "read",
+        parameters: Schema.object({}),
+        execute: async () => ({ status: "success", result: "done" }),
+        isResultCurrent: check,
+        background: true,
+    });
+    const background = f.tools.background!;
+    background.start(f.session, "read_slow", {});
+    await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+    const payload = f.completions[0].s.payload;
+    expect(background.consumeCompletion(f.session, payload)).toBe(true);
+    const reading = background.readContinuation(f.session, payload);
+    expect(check).toHaveBeenCalled();
+    background.releaseCompletion(f.session, { ...payload });
+    revision.resolve(true);
+    await expect(reading).rejects.toThrow(/续接已失效/);
+    expect(background.isCompletionCurrent(f.session, payload)).toBe(false);
+    expect(background.start(f.session, "read_slow", {}).id).toBeTruthy();
 });

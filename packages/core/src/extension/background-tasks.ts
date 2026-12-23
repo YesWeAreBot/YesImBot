@@ -27,7 +27,7 @@ interface RequestGroup {
     settled: boolean;
     invalid: boolean;
     protectContinuation: boolean;
-    pendingContinuation: boolean;
+    pendingContinuation?: BackgroundTaskSettlement;
 }
 interface Task {
     owner: string;
@@ -102,7 +102,6 @@ export class BackgroundTaskRegistry {
                 settled: false,
                 invalid: false,
                 protectContinuation,
-                pendingContinuation: false,
             };
             let requests = this.groups.get(owner);
             if (!requests) this.groups.set(owner, (requests = new Map()));
@@ -131,7 +130,7 @@ export class BackgroundTaskRegistry {
             // Both synchronous execution errors and asynchronous rejections use the same settlement path.
             void Promise.resolve()
                 .then(() => {
-                    if (!this.current(task)) return undefined;
+                    if (!this.current(task) || task.snapshot.state !== "running") return undefined;
                     return execute(task.controller.signal, (progress) => {
                         if (!this.current(task) || task.snapshot.state !== "running") return;
                         task.snapshot.progress = String(progress).slice(0, 300);
@@ -155,7 +154,10 @@ export class BackgroundTaskRegistry {
         return this.snapshot(task);
     }
     private drain(): void {
-        while (!this.disposed && this.active < this.options.maxConcurrent && this.waiting.size) {
+        const limit = this.options.maxConcurrent;
+        // Expired work can borrow one extra pool. Any underlying completion frees
+        // capacity, regardless of the order in which the ignored aborts unwind.
+        while (!this.disposed && this.active < limit && this.active + this.detached < 2 * limit && this.waiting.size) {
             const [owner, queue] = this.waiting.entries().next().value!;
             const task = queue.values().next().value!;
             this.waiting.delete(owner);
@@ -177,10 +179,10 @@ export class BackgroundTaskRegistry {
         group.sealed = true;
         this.settleGroup(group);
     }
-    releaseContinuation(owner: string, requestId: string): void {
-        const group = this.groups.get(owner)?.get(requestId);
-        if (!group) return;
-        group.pendingContinuation = false;
+    releaseContinuation(event: BackgroundTaskSettlement): void {
+        // Request IDs can be reused after eviction. Only this settlement owns the pin.
+        const group = this.groups.get(event.owner)?.get(event.requestId);
+        if (group?.pendingContinuation === event) delete group.pendingContinuation;
     }
     query(owner: string, id: string): TaskSnapshot {
         return this.snapshot(this.owned(owner, id));
@@ -262,15 +264,12 @@ export class BackgroundTaskRegistry {
             delete task.launch;
             this.finish(task, outcome, undefined, reason);
         } else {
-            // Give abort-aware tools time to unwind. Bound outstanding ignored aborts
-            // to one extra pool and quarantine all late results.
+            // Give abort-aware tools time to unwind before quarantining late results.
             task.timeout = setTimeout(() => {
                 if (this.disposed || terminal(task)) return;
-                if (this.detached < this.options.maxConcurrent) {
-                    task.detached = true;
-                    this.detached++;
-                    this.active--;
-                }
+                task.detached = true;
+                this.detached++;
+                this.active--;
                 this.finish(task, outcome, undefined, reason);
                 this.drain();
             }, 5000);
@@ -281,7 +280,7 @@ export class BackgroundTaskRegistry {
         if (task.hidden) return;
         task.hidden = true;
         task.group.invalid = true;
-        task.group.pendingContinuation = false;
+        delete task.group.pendingContinuation;
         this.requestCancellation(task, reason, "cancelled");
         if (terminal(task)) this.remove(task);
     }
@@ -323,10 +322,11 @@ export class BackgroundTaskRegistry {
         if (tasks.some((task) => !terminal(task))) return;
         group.settled = true;
         if (this.options.settlement !== "request" || group.invalid || !tasks.length) return;
-        if (group.protectContinuation) group.pendingContinuation = true;
         const states = tasks.map((task) => task.snapshot.state);
         const outcome = states.includes("failed") ? "failed" : states.includes("cancelled") ? "cancelled" : "succeeded";
-        this.emit({ owner: group.owner, requestId: group.requestId, taskIds: [...group.tasks], outcome });
+        const event: BackgroundTaskSettlement = { owner: group.owner, requestId: group.requestId, taskIds: [...group.tasks], outcome };
+        if (group.protectContinuation) group.pendingContinuation = event;
+        this.emit(event);
     }
     private emit(event: BackgroundTaskSettlement): void {
         if (this.disposed || !this.onSettlement) return;

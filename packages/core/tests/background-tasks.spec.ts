@@ -111,7 +111,12 @@ it("waits for sealing and fast siblings and emits one mixed request settlement",
         throw new Error("failed");
     });
     const thirdJob = deferred();
-    const third = registry.start("a", "r", "read", async () => thirdJob.promise);
+    const entered = deferred<void>();
+    const third = registry.start("a", "r", "read", () => {
+        entered.resolve();
+        return thirdJob.promise;
+    });
+    await entered.promise;
     registry.cancel("a", third.id);
     registry.sealRequest("a", "r");
     await settle();
@@ -348,4 +353,41 @@ it("quarantines ignored aborts once and never publishes the late result", async 
     await settle();
     expect(events.map((e) => e.outcome)).toEqual(["failed", "succeeded"]);
     expect(registry.query("a", t.id).result).toBeUndefined();
+});
+
+it("skips work cancelled after slot assignment but before the launch microtask", async () => {
+    const { registry, events } = fixture({ maxConcurrent: 1 });
+    const execute = vi.fn<() => Promise<number>>(async () => 1);
+    const task = registry.start("a", "turn", "read", execute);
+    expect(task.state).toBe("running");
+    registry.cancel("a", task.id);
+    registry.sealRequest("a", "turn");
+    const next = registry.start("b", "turn", "read", async () => 2);
+    await settle();
+    await settle();
+    expect(execute).not.toHaveBeenCalled();
+    expect(events).toEqual([{ owner: "a", requestId: "turn", taskIds: [task.id], outcome: "cancelled" }]);
+    expect(registry.query("b", next.id)).toMatchObject({ state: "succeeded", result: 2 });
+});
+
+it.each(["oldest", "newest"])("restores capacity when the %s ignored abort unwinds first", async (order) => {
+    vi.useFakeTimers();
+    const { registry, events } = fixture({ maxConcurrent: 1, settlement: "task" });
+    const first = deferred();
+    const second = deferred();
+    registry.start("a", "r", "read", () => first.promise, undefined, 10);
+    registry.start("b", "r", "read", () => second.promise, undefined, 6000);
+    const run = vi.fn<() => Promise<number>>(async () => 3);
+    const third = registry.start("c", "r", "read", run);
+    await vi.advanceTimersByTimeAsync(11001);
+    expect(events.map((e) => e.outcome)).toEqual(["failed", "failed"]);
+    expect(run).not.toHaveBeenCalled();
+    const [early, late] = order === "oldest" ? [first, second] : [second, first];
+    early.resolve("ignored");
+    await vi.advanceTimersByTimeAsync(0);
+    expect(registry.query("c", third.id)).toMatchObject({ state: "succeeded", result: 3 });
+    late.reject(new Error("also ignored"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(events.map((e) => e.outcome)).toEqual(["failed", "failed", "succeeded"]);
+    expect(run).toHaveBeenCalledTimes(1);
 });

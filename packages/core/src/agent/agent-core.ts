@@ -417,6 +417,7 @@ export class AgentCore extends YesImBotService<Config> {
                 this.activeTurns.set(channelCid, controller);
                 this.activeDecisionIds.set(channelCid, (stimulus as TracedStimulus).decisionId!);
                 let success = false;
+                let completionValid: boolean | undefined;
                 const cycle: { status?: ReplyTurnOutcome } = {};
                 const valid = () =>
                     !controller.signal.aborted &&
@@ -472,6 +473,8 @@ export class AgentCore extends YesImBotService<Config> {
                             return this.replyControl.allowed(destination, categories).length > 0;
                         },
                     );
+                    // Retiring a background completion in finally invalidates its token.
+                    if (stimulus.type === "background_task_completion") completionValid = valid();
                 } catch (error) {
                     this.recordDecision(stimulus, {
                         stage: controller.signal.aborted ? "cancelled" : "failed",
@@ -503,7 +506,7 @@ export class AgentCore extends YesImBotService<Config> {
                     /* prettier-ignore */
                     this.logger.debug(`已发送回复 · 意愿 ${willingnessBeforeReply.toFixed(2)} → ${willingnessAfterReply.toFixed(2)}`);
                 }
-                const completed = valid() && cycle.status !== "cancelled";
+                const completed = (completionValid ?? valid()) && cycle.status !== "cancelled";
                 const failed = cycle.status === "failed" || cycle.status === "partial_delivery";
                 let reason: string | undefined;
                 if (!completed) reason = "invalid_generation";
