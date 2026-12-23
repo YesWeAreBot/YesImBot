@@ -106,7 +106,10 @@ describe("Codex round-2 regressions", () => {
                     },
                 },
             ],
-            emit: (event: string, ...args: any[]) => emitted.push({ event, args }),
+            emit: (event: string, ...args: any[]) => {
+                const stimulus = args[1];
+                if (manager.acceptCompletion(stimulus.session, stimulus.payload)) emitted.push({ event, args });
+            },
         };
         const world: any = {
             stimulusOwnerId: "instance",

@@ -35,7 +35,8 @@ async function fixture(maxRetained = 20) {
     const executions: string[] = [];
     const completions: BackgroundCompletionPayload[] = [];
     ctx.on("agent/stimulus", (stimulus) => {
-        if (stimulus.type === "background_task_completion") completions.push(stimulus.payload);
+        if (stimulus.type === "background_task_completion" && tools.background?.acceptCompletion(stimulus.session, stimulus.payload))
+            completions.push(stimulus.payload);
     });
     const running = gate(),
         finish = gate();

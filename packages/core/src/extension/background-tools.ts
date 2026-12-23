@@ -36,7 +36,7 @@ export class BackgroundTools {
         object,
         {
             contexts: TaskContext[];
-            consumed: boolean;
+            state: "offered" | "accepted" | "consumed";
             event: BackgroundTaskSettlement;
             results?: Array<ToolCallResult | undefined>;
             snapshot?: {
@@ -299,13 +299,22 @@ export class BackgroundTools {
         const session = owned[0].session;
         const token = {};
         const payload = { taskIds: [...event.taskIds], requestId: event.requestId, outcome: event.outcome, [completionToken]: token };
-        this.completions.set(token, { contexts: owned, consumed: false, event });
-        this.ctx.emit(
-            session,
-            "agent/stimulus",
-            { type: "background_task_completion", channelCid: conversationCid(session), session, priority: 5, payload },
-            this.world.stimulusOwnerId,
-        );
+        this.completions.set(token, { contexts: owned, state: "offered", event });
+        try {
+            this.ctx.emit(
+                session,
+                "agent/stimulus",
+                { type: "background_task_completion", channelCid: conversationCid(session), session, priority: 5, payload },
+                this.world.stimulusOwnerId,
+            );
+        } finally {
+            // Cordis dispatch is synchronous. Observers are not continuation owners,
+            // and a later observer throwing must not revoke a successful handoff.
+            if (this.completions.get(token)?.state === "offered") {
+                this.completions.delete(token);
+                this.registry.releaseContinuation(event);
+            }
+        }
     }
 
     private tokenOf(payload: unknown) {
@@ -324,6 +333,14 @@ export class BackgroundTools {
         } catch {
             return;
         }
+    }
+
+    /** Claim once during dispatch, before buffering or applying discard policies to a copy. */
+    public acceptCompletion(session: Session, payload: unknown): boolean {
+        const completion = this.currentCompletion(session, payload);
+        if (completion?.state !== "offered") return false;
+        completion.state = "accepted";
+        return true;
     }
 
     public isCompletionCurrent(session: Session, payload: unknown): boolean {
@@ -346,8 +363,8 @@ export class BackgroundTools {
             this.releaseCompletion(session, payload);
             return;
         }
-        if (completion.consumed) return;
-        completion.consumed = true;
+        if (completion.state !== "accepted") return;
+        completion.state = "consumed";
         return true;
     }
 

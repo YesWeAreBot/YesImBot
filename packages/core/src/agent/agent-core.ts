@@ -542,8 +542,7 @@ export class AgentCore extends YesImBotService<Config> {
 
         // World starts receiving events before reply-rule loading finishes.
         // Subscribe before service startup, but defer all decisions until ready.
-        this.ctx.on("agent/stimulus", (stimulus, ownerId) => {
-            if (this.stopped || !this.acceptsStimulus(stimulus, ownerId)) return;
+        const enqueue = (stimulus: AgentStimulus<any>, ownerId?: string) => {
             if (stimulus.type === "scheduled_task" && stimulus.receipt && (this.historyResetting(stimulus.session) || !this.stimulusReady)) {
                 stimulus.receipt.finish("agent_unavailable");
                 return;
@@ -573,6 +572,16 @@ export class AgentCore extends YesImBotService<Config> {
                 return;
             }
             this.bufferedStimuli.set(key, entry);
+        };
+        this.ctx.on("agent/stimulus", (stimulus, ownerId) => {
+            if (this.stopped || !this.acceptsStimulus(stimulus, ownerId)) return;
+            if (stimulus.type !== "background_task_completion") return enqueue(stimulus, ownerId);
+            if (!this.toolService.background?.acceptCompletion(stimulus.session, stimulus.payload)) return;
+            try {
+                enqueue(stimulus, ownerId);
+            } catch (error) {
+                this.failCompletionDelivery(stimulus, error);
+            }
         });
         registerHistoryResetParticipant(ctx, {
             prepare: (scope) => {
@@ -708,8 +717,14 @@ export class AgentCore extends YesImBotService<Config> {
         for (const [key, { stimulus, generation, ownerId }] of this.bufferedStimuli) {
             if (this.historyResetting(stimulus.session)) continue;
             this.bufferedStimuli.delete(key);
-            if (!this.stopped && generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId)) this.receiveStimulus(stimulus);
-            else this.releaseDiscardedCompletion(stimulus);
+            try {
+                if (!this.stopped && generation === this.stimulusGeneration(stimulus) && this.acceptsStimulus(stimulus, ownerId))
+                    this.receiveStimulus(stimulus);
+                else this.releaseDiscardedCompletion(stimulus);
+            } catch (error) {
+                if (stimulus.type !== "background_task_completion") throw error;
+                this.failCompletionDelivery(stimulus, error);
+            }
         }
     }
 
@@ -762,7 +777,7 @@ export class AgentCore extends YesImBotService<Config> {
     }
 
     private processStimulus(stimulus: TracedStimulus, assessmentMultiplier = 1, allowSchedule = true): void {
-        if (!this.stimulusCurrent(stimulus)) return;
+        if (!this.stimulusCurrent(stimulus)) return this.releaseDiscardedCompletion(stimulus);
         if (stimulus.type !== "user_message" || !this.config.continuation?.enabled) {
             this.processResolvedStimulus(stimulus, assessmentMultiplier, allowSchedule);
             return;
@@ -1014,6 +1029,11 @@ export class AgentCore extends YesImBotService<Config> {
 
     private replyTarget(session: Session): ReplyTarget {
         return { platform: session.platform, selfId: session.selfId, channelId: session.channelId!, guildId: session.guildId, isDirect: session.isDirect };
+    }
+
+    private failCompletionDelivery(stimulus: AgentStimulus<any>, error: unknown): void {
+        this.releaseDiscardedCompletion(stimulus);
+        this.logger.warn("后台续接接收失败，已释放本次结果", error);
     }
 
     private releaseDiscardedCompletion(stimulus: AgentStimulus<any>): void {
