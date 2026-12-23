@@ -267,10 +267,9 @@ export class ContextBuilder {
             .map((item) => item.timestamp)
             .reduce((latest, current) => (current > latest ? current : latest), new Date(0));
 
-        history.forEach((item) => {
-            // 基于时间戳判断是否是新的
-            // 如果 item 是一个消息，则它需要发送者不是机器人自身才算“新”
-            // 如果 item 不是消息，则这个条件始终为 true，也就是说只要时间戳满足，非消息类型就总是“新”的
+        history.forEach((item, index) => {
+            // A message received while a reply was in flight may predate an already processed send.
+            item.sourceOrder = index;
             item.is_new =
                 item.type === "message" || item.type === "system_event"
                     ? item.wasConsumed !== true && (item.type !== "message" || (item.sender.id !== selfId && !item.sender.discovery))

@@ -276,13 +276,17 @@ export interface AgentHeartbeat {
 }
 
 /** L1 工作记忆中的单个事件条目 */
-export type L1HistoryItem =
+export type L1HistoryItem = (
     | ({ type: "message" } & ContextualMessage)
     | ContextualAgentThought
     | ContextualAgentAction
     | ContextualAgentObservation
     | AgentHeartbeat
-    | ({ type: "system_event" } & ContextualSystemEvent);
+    | ({ type: "system_event" } & ContextualSystemEvent)
+) & {
+    /** Position in this L1 snapshot before partitioning; only breaks equal-time ties. */
+    sourceOrder?: number;
+};
 
 /** 从 L2 语义索引中检索出的记忆片段 */
 export interface RetrievedMemoryChunk {

@@ -32,7 +32,7 @@ export type { ReplyTurnOutcome } from "./action-executor";
 import { estimateContextTokens } from "./context-budget";
 import { PromptContextBuilder } from "./context-builder";
 import { deriveConversationFocus, FocusedWorldState, packWorldState } from "./context-packing";
-import { projectWorldForModel } from "./projection";
+import { chronologicalEvents, projectWorldForModel, timelineSections } from "./projection";
 
 const NATIVE_SILENCE_TOOL = "end_turn_without_reply";
 const NATIVE_SYSTEM_PROMPT =
@@ -217,10 +217,7 @@ export class HeartbeatProcessor {
             NATIVE_TOOL_CALLING: this.config.nativeToolCalling === true,
             TOOL_DEFINITION: prepareDataForTemplate(promptContext.toolSchemas),
             MEMORY_BLOCKS: promptContext.memoryBlocks,
-            WORLD_STATE: promptContext.worldState,
-            triggerContext: promptContext.worldState.triggerContext,
             CONVERSATION_FOCUS: escapeMetadata(publicFocus),
-            CONTEXT_BUDGET: "",
             // 模板辅助函数
             _toString: function () {
                 try {
@@ -259,7 +256,7 @@ export class HeartbeatProcessor {
             },
             _formatDate: function (this: any) {
                 try {
-                    return formatDate(this, "MM-DD HH:mm");
+                    return formatDate(this, "MM-DD HH:mm:ss");
                 } catch {
                     // FIXME: use external this context
                     return "";
@@ -275,13 +272,17 @@ export class HeartbeatProcessor {
             const { memoryBudgetReport, ...modelWorld } = projectWorldForModel(worldState).world as FocusedWorldState;
             modelWorld.conversationFocus = publicFocus as typeof focus;
             modelWorld.triggerContext = { ...modelWorld.triggerContext, conversationFocus: publicFocus };
-            view.WORLD_STATE = modelWorld;
-            view.triggerContext = modelWorld.triggerContext;
-            view.CONTEXT_BUDGET = explicitBudget && memoryBudgetReport ? escapeMetadata(memoryBudgetReport) : "";
-            const renderModel = await this.promptService.prepareModelSystem?.(view);
-            const baseSystem = renderModel ? renderModel() : await this.promptService.render("agent.system", view);
+            const scope = {
+                ...view,
+                WORLD_STATE: modelWorld,
+                triggerContext: modelWorld.triggerContext,
+                CONTEXT_BUDGET: explicitBudget && memoryBudgetReport ? escapeMetadata(memoryBudgetReport) : "",
+                L1_TIMELINE: timelineSections(modelWorld.l1_working_memory),
+            };
+            const renderModel = await this.promptService.prepareModelSystem?.(scope);
+            const baseSystem = renderModel ? renderModel() : await this.promptService.render("agent.system", scope);
             let system = baseSystem;
-            let user = await this.promptService.render("agent.user", view);
+            let user = await this.promptService.render("agent.user", scope);
             assertReplyTurn();
             // Custom templates also receive the derived routing metadata; values are escaped data.
             if (!this.config.userTemplate?.includes("CONVERSATION_FOCUS")) user += `\n<conversation_focus>${view.CONVERSATION_FOCUS}</conversation_focus>`;
@@ -431,7 +432,7 @@ export class HeartbeatProcessor {
             item.type === "message" || item.type === "system_event" ? [JSON.stringify([item.type, item.id])] : [],
         );
         if (isConversationReportEnabled()) {
-            const messages = [...l1.processed_events, ...l1.new_events].flatMap((item) =>
+            const messages = chronologicalEvents(l1).flatMap((item) =>
                 item.type === "message"
                     ? [{ messageId: item.id, quoteId: item.quoteId, userId: item.sender.id, nickname: item.sender.name, content: item.content }]
                     : [],

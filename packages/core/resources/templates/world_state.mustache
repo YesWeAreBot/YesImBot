@@ -44,37 +44,31 @@
   {{! ======================= L1 Working Memory ======================= }}
   <working_memory>
     <summary>
-      This section is your most recent and active conversation memory.
-      It is split into:
-      1) processed_events = past history you have already handled,
-      2) new_events = NEW stimuli that triggered this turn.
+      Events follow time order. Sections can repeat: processed_events is prior context;
+      new_events is newly available input, not necessarily the trigger. A message arriving
+      during a reply may precede that reply without having been seen by it.
+      Check observations in all new_events first. Treat each as a single-use heartbeat
+      result; on error or empty results, adjust the plan instead of waiting.
     </summary>
-
+    {{#L1_TIMELINE}}
+    <{{section}}>
+    {{#items}}
+      {{> agent.partial.l1_history_item }}
+    {{/items}}
+    </{{section}}>
+    {{/L1_TIMELINE}}
+    {{^L1_TIMELINE}}
     <processed_events>
     {{#l1_working_memory.processed_events}}
       {{> agent.partial.l1_history_item }}
     {{/l1_working_memory.processed_events}}
-    {{^l1_working_memory.processed_events}}
-      <system_note>There are no processed events in the current context.</system_note>
-    {{/l1_working_memory.processed_events}}
     </processed_events>
-
     <new_events>
-      <!-- The following are new events you have NOT seen before.
-           They include:
-            - (A) Observation results from your LAST ACTION
-            - (B) New user/system messages.
-           ALWAYS check for observations FIRST.
-           If present, treat them as the single-use heartbeat result.
-           If it's error/empty, adjust plan immediately — DO NOT keep waiting. -->
     {{#l1_working_memory.new_events}}
       {{> agent.partial.l1_history_item }}
     {{/l1_working_memory.new_events}}
-    {{^l1_working_memory.new_events}}
-      <system_note>There are no new events since the last time you responded.</system_note>
-    {{/l1_working_memory.new_events}}
     </new_events>
-
+    {{/L1_TIMELINE}}
   </working_memory>
   {{! ======================= L2 Retrieved Memories ======================= }}
   {{#l2_retrieved_memories.length}}

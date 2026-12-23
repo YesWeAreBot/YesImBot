@@ -3,7 +3,9 @@ import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 
 import { HeartbeatProcessor } from "../src/agent/heartbeat-processor";
+import { ConversationReportRecorder, withConversationReport } from "../src/logger/conversation-report";
 import { PromptService } from "../src/prompt/service";
+import { ContextBuilder } from "../src/world/world-context-builder";
 import { loggingStub, stubCtx } from "./helpers/yesimbot";
 
 const resource = (name: string) => readFileSync(new URL(`../resources/${name}`, import.meta.url), "utf8");
@@ -16,7 +18,14 @@ const message = (id: string, content: string, sender = "user"): any => ({
     timestamp: new Date(),
     is_message: true,
 });
-async function prepare(processed: any[], userTemplate = resource("prompts/user_base.txt"), budget = 16000, activeTurn = "current") {
+async function prepare(
+    processed: any[],
+    userTemplate = resource("prompts/user_base.txt"),
+    budget = 16000,
+    activeTurn = "current",
+    fresh = [message("trigger", "CURRENT_USER_CORRECTION")],
+    nativeToolCalling = false,
+) {
     const diagnostics: string[] = [];
     const logging = loggingStub({ debug: (text: string) => diagnostics.push(text) });
     const ctx = stubCtx({});
@@ -27,13 +36,13 @@ async function prepare(processed: any[], userTemplate = resource("prompts/user_b
     const world: any = {
         channel: { platform: "mock", id: "room" },
         self: { id: "bot" },
-        l1_working_memory: { processed_events: processed, new_events: [message("trigger", "CURRENT_USER_CORRECTION")] },
+        l1_working_memory: { processed_events: processed, new_events: fresh },
     };
-    const processor = new HeartbeatProcessor(ctx, { userTemplate, contextInputBudgetTokens: budget } as any, {
+    const processor = new HeartbeatProcessor(ctx, { userTemplate, contextInputBudgetTokens: budget, nativeToolCalling } as any, {
         logging,
         prompt,
         model: {} as any,
-        tool: {} as any,
+        tool: { getAvailableTools: () => [] } as any,
         l1: {} as any,
         world: {} as any,
         contextBuilder: {
@@ -251,4 +260,92 @@ it("projects textual tool definitions only into the JSON fallback request", asyn
     });
     expect(request.messages[0].content).not.toContain("TEXT_TOOL");
     expect(request.fallbackMessages[0].content).toContain("TEXT_TOOL=lookup");
+});
+
+const at = (second: number) => new Date(2026, 11, 23, 17, 54, second);
+const chat = (id: string, second: number, sender = "user") => ({
+    ...message(id, `line:${id}`, sender),
+    timestamp: at(second),
+});
+
+function turnTimeline(tied = false) {
+    const history = [
+        { ...chat("original", 23), wasConsumed: true },
+        chat("late-question", tied ? 46 : 35),
+        chat("part-one", 46, "bot"),
+        chat("correction", tied ? 46 : 52),
+        chat("part-two", 59, "bot"),
+        {
+            type: "agent_observation",
+            turnId: "previous",
+            actionId: "sent",
+            timestamp: at(60),
+            function: "send_message",
+            status: "success",
+            result: "DELIVERED_ONCE",
+        },
+        { ...chat("trigger", 61), quoteId: "correction" },
+    ];
+    return (ContextBuilder.prototype as any).partitionL1History("bot", history);
+}
+
+const orderedIds = ["original", "late-question", "part-one", "correction", "part-two", "trigger"];
+const renderedIds = (text: string) => Array.from(text.matchAll(/<message>\[([^|]+)\|/g), (match) => match[1]);
+const eventsIn = (text: string, section: "new_events" | "processed_events") =>
+    Array.from(text.matchAll(new RegExp(`<${section}>([\\s\\S]*?)</${section}>`, "g")), (match) => match[1]).join("\n");
+
+it.each(["json", "native", "fallback"])("keeps interleaved unseen messages in place in the %s prompt", async (mode) => {
+    const { processed_events, new_events } = turnTimeline();
+    const before = structuredClone({ processed_events, new_events });
+    const template = mode === "json" ? undefined : "CUSTOM\n{{#WORLD_STATE}}{{> agent.partial.world_state}}{{/WORLD_STATE}}";
+    const { request, world } = await prepare(processed_events, template, 0, "current", new_events, mode !== "json");
+    const text = (mode === "fallback" ? request.fallbackMessages : request.messages)[1].content;
+    expect(renderedIds(text)).toEqual(orderedIds);
+    expect(renderedIds(eventsIn(text, "new_events"))).toEqual(["late-question", "correction", "trigger"]);
+    expect(renderedIds(eventsIn(text, "processed_events"))).toEqual(["original", "part-one", "part-two"]);
+    expect(eventsIn(text, "new_events")).toContain("DELIVERED_ONCE");
+    expect(text.match(/DELIVERED_ONCE/g)).toHaveLength(1);
+    expect(text.indexOf("DELIVERED_ONCE")).toBeGreaterThan(text.indexOf("line:part-two"));
+    expect(text.indexOf("DELIVERED_ONCE")).toBeLessThan(text.indexOf("line:trigger"));
+    expect(text).toContain('"triggerMessageIds":["trigger"]');
+    expect(text).toContain('"quoteMessageIds":["correction"]');
+    expect(request.consumedSourceIds.slice().sort()).toEqual(orderedIds.map((id) => JSON.stringify(["message", id])).sort());
+    expect(world.l1_working_memory).toEqual(before);
+});
+
+it("keeps original L1 order across partitions at identical timestamps", async () => {
+    const { processed_events, new_events } = turnTimeline(true);
+    const { request } = await prepare(processed_events, undefined, 16000, "current", new_events);
+    expect(renderedIds(request.messages[1].content)).toEqual(orderedIds);
+});
+
+it("shows second precision when a question and reply fall in the same minute", async () => {
+    const { processed_events, new_events } = turnTimeline();
+    const { request } = await prepare(processed_events, undefined, 0, "current", new_events);
+    expect(request.messages[1].content).toContain("[late-question|12-23 17:54:35|");
+    expect(request.messages[1].content).toContain("[part-one|12-23 17:54:46|");
+});
+
+it("reports the packed timeline in the same order as the model without resurrecting dropped items", async () => {
+    const { processed_events, new_events } = turnTimeline();
+    const stale = { ...message("stale", "STALE ".repeat(12000)), timestamp: new Date(0), wasConsumed: true };
+    const recorder = new ConversationReportRecorder();
+    const trace = recorder.start({ platform: "mock", selfId: "bot", channelId: "room" }, "turn");
+    const { request, report } = await withConversationReport(trace, async () => {
+        const { request } = await prepare([stale, ...processed_events], undefined, 9000, "current", new_events);
+        return { request, report: recorder.snapshot() };
+    });
+    const data = (name: string) => report?.entries.find((entry) => entry.kind === name)?.data as any;
+    expect(data("history_sources").map((item: { messageId: string }) => item.messageId)).toEqual(orderedIds);
+    expect(data("conversation.input").messages.map((item: { messageId: string }) => item.messageId)).toEqual(orderedIds);
+    expect(renderedIds(request.messages[1].content)).toEqual(orderedIds);
+    expect(request.messages[1].content).not.toContain("STALE");
+});
+
+it("keeps the two independent arrays available to custom templates", async () => {
+    const { processed_events, new_events } = turnTimeline();
+    const template =
+        "{{#WORLD_STATE.l1_working_memory}}{{#processed_events}}{{#is_message}}P:{{id}};{{/is_message}}{{/processed_events}}{{#new_events}}{{#is_message}}N:{{id}};{{/is_message}}{{/new_events}}{{/WORLD_STATE.l1_working_memory}}";
+    const { request } = await prepare(processed_events, template, 0, "current", new_events);
+    expect(request.messages[1].content).toContain("P:original;P:part-one;P:part-two;N:late-question;N:correction;N:trigger;");
 });

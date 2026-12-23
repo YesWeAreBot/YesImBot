@@ -1,5 +1,27 @@
 import type { L1HistoryItem, WorldState } from "../world/types";
 
+type WorkingMemory = WorldState["l1_working_memory"];
+
+/** Read status and event time are independent. Never sort the source arrays in place. */
+export function chronologicalEvents(memory: WorkingMemory): L1HistoryItem[] {
+    return [...memory.processed_events, ...memory.new_events].sort(
+        (a, b) => Number(a.timestamp) - Number(b.timestamp) || (a.sourceOrder ?? -1) - (b.sourceOrder ?? -1),
+    );
+}
+
+/** Adjacent runs retain the existing prompt tags, including single-use tool observations. */
+export function timelineSections(memory: WorkingMemory) {
+    const fresh = new Set(memory.new_events);
+    const runs: Array<{ section: keyof WorkingMemory; items: L1HistoryItem[] }> = [];
+    for (const item of chronologicalEvents(memory)) {
+        const section = fresh.has(item) ? "new_events" : "processed_events";
+        const previous = runs.at(-1);
+        if (previous?.section === section) previous.items.push(item);
+        else runs.push({ section, items: [item] });
+    }
+    return runs;
+}
+
 /** Model input is a disposable conversation projection; the audit journal stays intact. */
 function withoutPrivateReasoning(value: any): any {
     if (Array.isArray(value)) return value.map(withoutPrivateReasoning);
