@@ -162,8 +162,8 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
         Schema.transform(Schema.any<ContextLimitConfig>(), parseContextLimit).hidden(),
     ])
         .collapse()
-        .description("上下文容量（未填写时保持原行为；auto 获取失败时显示未知）"),
-    disableNativeToolCalling: Schema.boolean().default(false).description("对此模型禁用原生工具调用，改用 JSON 动作"),
+        .description("上下文容量"),
+    disableNativeToolCalling: Schema.boolean().default(false).description("此模型禁用原生工具调用（改用 JSON）"),
 
     parameters: Schema.object({
         temperature: Schema.number().default(0.85).description("采样温度"),
@@ -190,10 +190,10 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
         .description("超时策略"),
 
     retryPolicy: Schema.object({
-        maxRetries: Schema.number().default(1).description("在切换到下一个模型前，在当前模型上的最大重试次数"),
+        maxRetries: Schema.number().default(1).description("切换模型前的重试次数"),
         onContentFailure: Schema.union([
-            Schema.const(ContentFailureAction.FailoverToNext).description("切换到模型组中的下一可用模型"),
-            Schema.const(ContentFailureAction.AugmentAndRetry).description("补充纠错提示并重试当前模型"),
+            Schema.const(ContentFailureAction.FailoverToNext).description("换下一个模型"),
+            Schema.const(ContentFailureAction.AugmentAndRetry).description("纠错后重试当前模型"),
         ])
             .default(ContentFailureAction.AugmentAndRetry)
             .description("响应内容无效时的处理方式"),
@@ -202,8 +202,8 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
         .description("重试策略"),
 
     circuitBreakerPolicy: Schema.object({
-        failureThreshold: Schema.number().default(3).description("连续失败多少次后开启断路器"),
-        cooldownSeconds: Schema.number().default(300).description("连续失败后暂停使用该模型的时长（秒）"),
+        failureThreshold: Schema.number().default(3).description("连续失败几次触发熔断"),
+        cooldownSeconds: Schema.number().default(300).description("熔断冷却时长（秒）"),
     })
         .collapse()
         .description("断路器策略"),
@@ -251,7 +251,7 @@ export interface DynamicContextConfig {
 }
 
 const dynamicContextSchema = Schema.object({
-    enabled: Schema.boolean().default(false).description("启用缓存友好的动态上下文管理。关闭后保留下方配置。"),
+    enabled: Schema.boolean().default(false).description("开启动态上下文优化（实验性）"),
     models: Schema.array(
         Schema.object({
             model: Schema.dynamic("modelService.dynamicContextModels").required().description("提供商 / 模型"),
@@ -260,21 +260,16 @@ const dynamicContextSchema = Schema.object({
     )
         .role("table")
         .default([])
-        .description("仅对表中单独启用的模型生效。请使用原生工具调用。同一提供商和模型重复填写时停用该组合。"),
+        .description("启用的模型列表（需开启原生工具调用）"),
     deepseek: Schema.object({
-        deferredTools: Schema.array(Schema.string())
-            .default([])
-            .experimental()
-            .description(
-                "延迟加载的工具名（仅 deepseek-flash 原生工具模式，留空关闭）。启用后使用非流式 Responses API，每次决策最多追加两次工具搜索请求。发送和静默工具始终保留。",
-            ),
+        deferredTools: Schema.array(Schema.string()).default([]).experimental().description("按需加载的工具名（仅 deepseek-flash，留空关闭）"),
     }).description("DeepSeek · 延迟加载工具"),
     gemini: Schema.object({
-        continuationInstruction: Schema.string().role("textarea").default("").description("首次工具执行后的补充系统指令。留空仅更新工具，不展开占位符。"),
-    }).description("Gemini 4 · 对话中途更新指令与工具。使用非流式 Interactions API，Google 会保存交互。插件仅在本轮回复内续接。"),
+        continuationInstruction: Schema.string().role("textarea").default("").description("首次工具调用后的补充指令（留空只更新工具）"),
+    }).description("Gemini 4 · 本轮中途更新指令和工具（Interactions API，Google 会保存交互）"),
 })
     .experimental()
-    .description("缓存友好的动态上下文管理");
+    .description("上下文与缓存");
 
 const PROVIDERS = {
     TypeSafe: { baseURL: "https://api.typesafe.ai/v1/", link: "https://typesafe.ai/" },
@@ -430,7 +425,7 @@ export interface ModelServiceConfig {
 
 export const ModelServiceConfigSchema: Schema<ModelServiceConfig> = Schema.object({
     dynamicContext: dynamicContextSchema,
-    providers: Schema.array(ProviderConfigSchema).description("模型提供商，配置 API 地址、密钥和可用模型"),
+    providers: Schema.array(ProviderConfigSchema).description("API 地址、密钥和模型列表"),
     modelGroups: Schema.array(
         Schema.object({
             name: Schema.string().required().description("模型组名称"),
@@ -446,9 +441,9 @@ export const ModelServiceConfigSchema: Schema<ModelServiceConfig> = Schema.objec
             .description("模型组"),
     )
         .role("yib-model-groups")
-        .description("模型组，用于故障转移或分类。修改提供商或模型后，先启动/重载插件以更新可选模型"),
+        .description("按用途或容灾分组（改完提供商需重载生效）"),
     task: Schema.object({
         [TaskType.Chat]: Schema.dynamic("modelService.availableGroups").description("聊天任务使用的模型组"),
-        [TaskType.Embedding]: Schema.dynamic("modelService.availableGroups").description("语义记忆生成文本嵌入（Embedding）时使用的模型组"),
+        [TaskType.Embedding]: Schema.dynamic("modelService.availableGroups").description("语义检索用的 Embedding 模型组"),
     }).description("任务与模型组映射"),
 });

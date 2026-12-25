@@ -48,65 +48,39 @@ export interface Config {
 }
 export const Config: Schema<Config> = Schema.intersect([
     Schema.object({
-        enabled: Schema.boolean().default(true).description("启用人物记忆与账号关联；作用于当前场景或下方配置的共同记忆域"),
+        enabled: Schema.boolean().default(true).description("开启人物记忆"),
         mode: Schema.union([
-            Schema.const("off").description("关闭：保留数据，停止记忆功能"),
-            Schema.const("review").description("审核：候选经管理员批准后生效"),
-            Schema.const("auto").description("自动：模型维护，管理员仍可干预"),
+            Schema.const("off").description("关闭（保留旧数据）"),
+            Schema.const("review").description("审核（需管理员批准）"),
+            Schema.const("auto").description("自动（模型直接更新）"),
         ])
             .default("review")
-            .description("默认模式：off 停止新记忆功能；review 人工审核；共同记忆 auto 可自动接受画像与账号关联"),
+            .description("更新模式"),
     })
-        .description("人物记忆与维护模式")
+        .description("基本设置")
         .role("yib-section"),
     Schema.object({
-        sharedMemory: Schema.boolean().default(false).description("实验性共同记忆：跨上下文复用人物认识，支持主动回忆与自动关联"),
-        memoryDomain: Schema.string()
-            .default("")
-            .description(
-                "共同记忆域名称，例如 suni。留空按平台和机器人账号分别管理；填写相同名称会共享人物认识。更改名称会切换数据域，不会自动搬迁旧档案；旧场景需用 people.import 显式导入",
-            ),
-        recallScope: Schema.union([
-            Schema.const("current").description("仅当前会话"),
-            Schema.const("mind").description("共同域内允许的群聊，私聊来源仅限原私聊"),
-        ])
+        sharedMemory: Schema.boolean().default(false).description("开启跨群共享人物记忆（实验性）"),
+        memoryDomain: Schema.string().default("").description("共享域名称（同名共享档案，留空按账号隔离；改名不会自动迁移旧数据）"),
+        recallScope: Schema.union([Schema.const("current").description("仅当前会话"), Schema.const("mind").description("同域允许的群聊（私聊仍隔离）")])
             .default("mind")
-            .description("仅控制经历召回范围，不控制人物画像的共享。mind 也只读取域内已记录且当前配置允许访问的会话，不会读取任意群或平台历史"),
-        contextualRecall: Schema.boolean()
-            .default(false)
-            .description("开启自动回忆后，对未明确提及往事的问题也查找连续关键词匹配的发言。每轮最多补充两条，增加数据库查询。"),
-        automaticRecall: Schema.boolean().default(true).description("明确提及往事时自动查找相关记忆；也可通过 person_recall 主动查询"),
-        memoryRetentionDays: Schema.number()
-            .min(0)
-            .max(3650)
-            .step(1)
-            .default(0)
-            .description("共同经历保留天数；0 不定期清理。仅清理原始经历召回表；人物画像来源与审计不受影响"),
+            .description("经历召回范围（不影响人物画像共享）"),
+        contextualRecall: Schema.boolean().default(false).description("普通对话也按关键词自动补充相关往事（每轮最多 2 条）"),
+        automaticRecall: Schema.boolean().default(true).description("提到往事时自动回忆"),
+        memoryRetentionDays: Schema.number().min(0).max(3650).step(1).default(0).description("共同经历保留天数（0 不清理，不影响人物画像）"),
     })
         .collapse()
         .experimental()
-        .description("共同记忆与主动召回（实验性）")
+        .description("共同记忆与回忆（实验性）")
         .role("yib-section"),
     Schema.object({
-        modelGroup: Schema.dynamic("modelService.availableGroups")
-            .default("")
-            .description(
-                "从核心已配置的模型组中选择后台总结模型组；核心启动或重载后更新列表。留空不调用后台模型，仍可人工编辑和审核候选。不会自动选择对话组或新增模型调用",
-            ),
-        profileSystemPrompt: Schema.string()
-            .role("textarea")
-            .max(8000)
-            .default(DEFAULT_PROFILE_SYSTEM_PROMPT)
-            .description("人物画像写作规则；已有画像与消息证据按数据动态提供，字段格式和来源校验始终生效"),
-        summaryThreshold: Schema.number().min(2).max(100).step(1).default(6).description("同一账号累计多少条新消息后尝试总结"),
-        cooldownSeconds: Schema.number().min(30).max(86400).default(600).description("同一场景账号两次自动总结至少间隔的秒数"),
-        summaryMaxTokens: Schema.natural()
-            .min(128)
-            .max(32768)
-            .default(4096)
-            .description("后台总结最大输出 token 数，推理模型可能将推理计入此预算；达到上限时不会接受不完整画像"),
-        timeoutSeconds: Schema.number().min(5).max(120).default(30).description("一次后台总结超时秒数"),
-        maxQueue: Schema.number().min(1).max(100).step(1).default(32).description("待总结任务上限；全局同时运行一个任务"),
+        modelGroup: Schema.dynamic("modelService.availableGroups").default("").description("总结用的模型组（留空则不自动总结，改完核心需重载）"),
+        profileSystemPrompt: Schema.string().role("textarea").max(8000).default(DEFAULT_PROFILE_SYSTEM_PROMPT).description("人物画像写作提示词"),
+        summaryThreshold: Schema.number().min(2).max(100).step(1).default(6).description("累计几条新消息后触发总结"),
+        cooldownSeconds: Schema.number().min(30).max(86400).default(600).description("同一人两次总结的最短间隔（秒）"),
+        summaryMaxTokens: Schema.natural().min(128).max(32768).default(4096).description("总结输出 token 上限"),
+        timeoutSeconds: Schema.number().min(5).max(120).default(30).description("单次总结超时（秒）"),
+        maxQueue: Schema.number().min(1).max(100).step(1).default(32).description("排队任务上限"),
     })
         .collapse()
         .description("后台总结")
@@ -648,7 +622,7 @@ export function apply(ctx: Context, config: Config) {
             },
         );
     }
-    describePeopleCommand(ctx.command("people", "管理人物画像、账号关联、候选审核与回滚；范围由记忆模式决定", { authority: 3 }), "people", false);
+    describePeopleCommand(ctx.command("people", "人物记忆管理", { authority: 3 }), "people", false);
     command("people.status", "查看维护模式、总结队列、最近结果或失败", async (scope) => {
         const state = await store.read(scope);
         const profilePending = Object.keys(state.proposals).length,

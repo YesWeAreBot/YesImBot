@@ -5,8 +5,7 @@ import { sessionChannelType } from "./channel-metadata";
 import { HistoryBackupManager, type BackupTarget } from "./history-backup";
 import type { WorldStateService } from "./service";
 
-const limitation =
-    "备份包含当前平台与频道的消息、系统事件、L2记忆和L3日记，这四类历史由共库实例共享；备份标记用于核对导出实例。Agent日志仅导出和预检，不恢复；不含配置、人物资料、决策日志、用量统计或持久提醒。";
+const limitation = "包含当前频道的消息、事件、L2 记忆和 L3 日记（Agent日志仅导出不恢复；不含配置、人物记忆、提醒和用量）。";
 const count = (value: object) =>
     Object.entries(value)
         .map(([kind, total]) => `${kind}=${total}`)
@@ -52,15 +51,11 @@ export function registerHistoryBackup(ctx: Context, command: Command, world: Wor
         });
     for (const restore of [false, true])
         command
-            .subcommand(
-                restore ? ".backup.restore [id:string]" : ".backup.check <id:string>",
-                restore ? "补回当前频道缺失的记录，保留新消息" : "检查备份与现有记录的差异，不写入数据",
-                {
-                    authority: 3,
-                },
-            )
+            .subcommand(restore ? ".backup.restore [id:string]" : ".backup.check <id:string>", restore ? "恢复缺失历史（保留新消息）" : "预检备份差异", {
+                authority: 3,
+            })
             .usage(
-                `${restore ? "备份 ID 可选；history.backup.restore 默认恢复当前频道最新备份（仅选择当前实例、平台及机器人的有效备份）；history.backup.restore <备份ID> 恢复指定备份。无备份时请先执行 history.backup。 " : ""}${limitation} 恢复时只补缺失的记录，保留原时间和备份后的新消息。如果同一 ID 的内容不同，整批取消。写入中断时，部分记录可能已恢复，请先检查再重试。`,
+                `${restore ? "ID 可选：history.backup.restore 默认恢复当前频道最新备份，history.backup.restore <备份ID> 恢复指定备份。\n" : ""}${limitation}\n只补缺失记录，保留原时间与新消息；同 ID 冲突会整批取消，写入中断时可能部分恢复，请先检查再重试。`,
             )
             .action(async ({ session }, id) => {
                 try {

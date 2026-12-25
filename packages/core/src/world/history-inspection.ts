@@ -387,7 +387,7 @@ async function contextLines(ctx: Context, options: InspectionOptions, deps?: His
 export function registerHistoryInspection(ctx: Context, historyCmd: any, deps?: HistoryInspectionDependencies): void {
     const cache = new InspectionPages();
     for (const kind of ["tokens", "context"] as const) {
-        const command = historyCmd.subcommand(`.${kind}`, kind === "tokens" ? "查看当前实例的用量统计" : "查看当前实例的上下文", { authority: 3 });
+        const command = historyCmd.subcommand(`.${kind}`, kind === "tokens" ? "查看用量统计" : "查看当前上下文", { authority: 3 });
         const labels: Record<Dimension, string> = {
             adapter: "平台名，例如 onebot（不含群号）",
             bot: "机器人账号 ID",
@@ -396,7 +396,7 @@ export function registerHistoryInspection(ctx: Context, historyCmd: any, deps?: 
             target: "频道 ID 或 平台:频道ID，例如 onebot:857518324",
         };
         command.usage?.(
-            `范围：默认查询整个插件实例，非仅当前群。筛选可重复，同类取任一值，不同类同时满足。\n参数：--adapter 是平台名；群号请用 --target。\n注意：选项后必须填写值；-h 单独使用。${kind === "tokens" ? "\n筛选作用于用量记录；--reset 会清空整个实例统计，不能与筛选组合，不清历史。" : "\n提供商、模型、机器人筛选只作用于请求快照，不用于划分共享存储。--details 可能将完整内容发到聊天窗口。"}`,
+            `默认查整个插件实例。--adapter 填平台名，群号用 --target，同项可重复传。${kind === "tokens" ? "\n--reset 会清空实例统计（不删聊天历史，不能与筛选混用）。" : "\n--details 会把完整上下文发到聊天窗口，注意隐私。"}`,
         );
         command.example?.(`history.${kind} --adapter onebot --target onebot:857518324`);
         command.example?.(`history.${kind} --provider "我的提供商" --model "模型ID" --full`);
