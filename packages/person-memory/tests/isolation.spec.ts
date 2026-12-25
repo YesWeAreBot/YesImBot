@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 
 import { test } from "vitest";
 
+import { registerHistoryFloors } from "../../core/src/world/history-floor";
 import { WorldStateService } from "../../core/src/world/service";
 import { PersonStore, registerModels } from "../src/store";
 import { fixture } from "./helpers";
@@ -257,6 +258,7 @@ test("concurrent duplicate sources never replace original evidence", async (t) =
 
 const retentionTables = ["worldstate.messages", "worldstate.system_events", "worldstate.l2_chunks"];
 function retentionModels(app) {
+    registerHistoryFloors(app);
     registerModels(app);
     for (const table of retentionTables)
         app.model.extend(
