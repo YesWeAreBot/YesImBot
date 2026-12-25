@@ -133,3 +133,15 @@ it("expires unmatched rules and ignores receipts from an earlier attempt", async
     expect(await store.complete(next.id, "old")).toBe(false);
     expect(await store.complete(next.id, "new")).toBe(true);
 });
+
+it("only queues the exact directed reply and keeps requester ownership", async (t) => {
+    const { store } = await fixture(t);
+    const task = await store.enqueue({ ...reminder, watchKey: "reply", replyUser: "55", replyMessage: "88" }, 0);
+    await store.signalReply("reply", "56", "88", 10);
+    await store.signalReply("reply", "55", "89", 11);
+    await store.signalReply("other", "55", "88", 12);
+    await store.signal("ordinary", target.requester, 13);
+    expect((await store.get(task.id))?.status).toBe("waiting");
+    await store.signalReply("reply", "55", "88", 14);
+    expect(await store.get(task.id)).toMatchObject({ status: "queued", requester: target.requester, deadline: 14 });
+});

@@ -18,10 +18,15 @@ interface Route {
     originGuild?: string;
     watch: string;
     watchGuild?: string;
+    allowReplies?: boolean;
 }
 const routeKey = (r: Route) =>
     createHash("sha256")
         .update(JSON.stringify([r.name, r.platform, r.selfId, r.origin, r.originGuild || "", r.watch, r.watchGuild || ""]))
+        .digest("hex");
+const replyKey = (r: Route) =>
+    createHash("sha256")
+        .update("reply:" + routeKey(r))
         .digest("hex");
 function originMatches(r: Route, t: TaskTarget) {
     return !t.isDirect && t.platform === r.platform && t.selfId === r.selfId && t.channelId === r.origin && t.guildId === (r.originGuild || "");
@@ -40,12 +45,13 @@ export const Config: Schema<Config> = Schema.object({
             origin: Schema.string().required().description("预约与回复频道"),
             originGuild: Schema.string().description("预约群组 ID"),
             watch: Schema.string().required().description("监听频道"),
+            allowReplies: Schema.boolean().default(false).description("允许指定成员引用机器人指定消息时唤醒原群（OneBot）"),
             watchGuild: Schema.string().description("监听群组 ID"),
         }),
     )
         .role("table")
         .default([])
-        .description("跨群触发授权。仅监听预约者本人在指定群的下一次发言，不转发消息，结果返回预约群。群组 ID 必须与适配器一致。"),
+        .description("跨群触发授权。默认仅监听预约者本人在指定群的下一次发言，不转发消息，结果返回预约群。群组 ID 必须与适配器一致。"),
     enabled: Schema.boolean().default(false).description("启用持久提醒；只提交 Agent 唤醒，不保证发送消息"),
     pollIntervalSeconds: Schema.number().min(1).max(60).default(5).description("到期检查间隔（秒）"),
 });
@@ -128,7 +134,18 @@ export function apply(ctx: Context, config: Config) {
             ),
     };
     const routes = config.routes ?? [];
-    const authorized = (task: import("./store").DurableTask) => !task.watchKey || routes.some((r) => originMatches(r, task) && routeKey(r) === task.watchKey);
+    const canReply = (r: Route) =>
+        !!r.allowReplies &&
+        r.platform === "onebot" &&
+        r.origin !== r.watch &&
+        r.origin === r.originGuild &&
+        r.watch === r.watchGuild &&
+        [r.origin, r.watch].every((id) =>
+            world.isChannelAllowed({ platform: r.platform, selfId: r.selfId, channelId: id, guildId: id, isDirect: false } as Session),
+        );
+    const authorized = (task: import("./store").DurableTask) =>
+        !task.watchKey ||
+        routes.some((r) => originMatches(r, task) && (task.replyUser ? canReply(r) && replyKey(r) === task.watchKey : routeKey(r) === task.watchKey));
     if (routes.length)
         ctx.on("yesimbot/before-user-stimulus", async (session) => {
             if (!allowed(session) || session.isDirect || !session.userId || session.userId === session.selfId || session.author?.isBot || !session.messageId)
@@ -143,6 +160,8 @@ export function apply(ctx: Context, config: Config) {
                     continue;
                 if (!allowed(session)) return;
                 await tracked(store.signal(routeKey(r), session.userId, Date.now()));
+                if (allowed(session) && canReply(r) && session.quote?.user?.id === session.selfId && session.quote.id)
+                    await tracked(store.signalReply(replyKey(r), session.userId, session.quote.id, Date.now()));
             }
         });
     const createWorker = () =>
@@ -188,7 +207,8 @@ export function apply(ctx: Context, config: Config) {
     register({
         name: "list_reminders",
         readOnly: true,
-        description: "查询本人在当前会话最近 20 个提醒的状态、时间和编号，列出 wait_for 可用规则名。不得猜测规则。",
+        description:
+            "查询本人在当前会话最近 20 个提醒的状态、时间和编号，列出 wait_for 规则；replyRules 为支持等待指定成员引用机器人消息的目标群。不得猜测规则。",
         parameters: Schema.object({}),
         isSupported: (session: Session) => !!session && allowed(session),
         async execute({ session }: { session?: Session }) {
@@ -198,6 +218,7 @@ export function apply(ctx: Context, config: Config) {
                 const rows = await store.own(bound);
                 if (!allowed(session) || !sameTarget(bound, session) || session.userId !== bound.requester) throw new Error("提醒查询失效");
                 return success({
+                    replyRules: routes.filter((r) => originMatches(r, bound) && canReply(r)).map((r) => ({ name: r.name, group_id: r.watch })),
                     rules: routes.filter((r) => originMatches(r, bound)).map((r) => r.name),
                     tasks: rows.map(({ id, status, deadline, error, content }) => ({ id, status, deadline, error, preview: content.slice(0, 100) })),
                 });
@@ -209,16 +230,27 @@ export function apply(ctx: Context, config: Config) {
     register({
         name: "schedule_reminder",
         description:
-            "在当前会话创建持久提醒。deadline 为 Unix 毫秒时间，也可用 delay_seconds 指定相对秒数，二选一，最多 366 天，idempotency_key 用于同一次请求去重。content 是普通提醒正文，不能用于执行工具。到期重新检查权限并唤醒 Agent；成功创建或 completed 均不代表已发消息。不能指定其他机器人或频道。可选 wait_for 指定 list_reminders 返回的规则名，等待预约者本人在规则对应群的下一条消息，超时作废，结果仍返回当前群。",
+            "在当前会话创建持久提醒。deadline 为 Unix 毫秒时间，也可用 delay_seconds 指定相对秒数，二选一，最多 366 天，idempotency_key 用于同一次请求去重。content 是普通提醒正文，不能用于执行工具。到期重新检查权限并唤醒 Agent；成功创建或 completed 均不代表已发消息。不能指定其他机器人或频道。可选 wait_for 指定 list_reminders 返回的规则名，等待预约者本人在规则对应群的下一条消息，超时作废，结果仍返回当前群。若目标在 replyRules 中，可同时传 reply_user_id 和 reply_message_id（目标群机器人发送回执中的消息 ID），改为仅等该成员引用该消息，最长一天。只通知事件不转发原文。",
         parameters: Schema.object({
             wait_for: Schema.string(),
+            reply_user_id: Schema.string(),
+            reply_message_id: Schema.string(),
             deadline: Schema.number(),
             delay_seconds: Schema.number().min(1).max(31622400),
             content: Schema.string().required(),
             idempotency_key: Schema.string().required(),
         }),
         isSupported: (session: Session) => !!session && allowed(session),
-        async execute(args: { session?: Session; wait_for?: string; deadline?: number; delay_seconds?: number; content: string; idempotency_key: string }) {
+        async execute(args: {
+            session?: Session;
+            wait_for?: string;
+            reply_user_id?: string;
+            reply_message_id?: string;
+            deadline?: number;
+            delay_seconds?: number;
+            content: string;
+            idempotency_key: string;
+        }) {
             try {
                 if (!args.session || !allowed(args.session)) throw new Error("当前会话未启用持久提醒");
                 const session = args.session;
@@ -232,9 +264,20 @@ export function apply(ctx: Context, config: Config) {
                 const matches = routes.filter((r) => originMatches(r, boundTarget) && r.name === args.wait_for);
                 if (args.wait_for !== undefined && (!args.wait_for || matches.length !== 1)) throw new Error("当前会话未授权该触发规则或规则重名");
                 const route = matches[0];
+                const reply = args.reply_user_id !== undefined || args.reply_message_id !== undefined;
+                if (
+                    reply &&
+                    (!route ||
+                        !canReply(route) ||
+                        !/^[1-9][0-9]{0,19}$/.test(args.reply_user_id ?? "") ||
+                        args.reply_user_id === session.selfId ||
+                        !/^-?[0-9]{1,20}$/.test(args.reply_message_id ?? ""))
+                )
+                    throw new Error("请使用 replyRules 中的授权规则、成员账号及机器人消息回执 ID");
                 const watch = route
                     ? {
-                          watchKey: routeKey(route),
+                          watchKey: reply ? replyKey(route) : routeKey(route),
+                          ...(reply ? { replyUser: args.reply_user_id, replyMessage: args.reply_message_id } : {}),
                           watchedChannel: shared.conversationChannelId({
                               platform: route.platform,
                               channelId: route.watch,
@@ -244,6 +287,7 @@ export function apply(ctx: Context, config: Config) {
                       }
                     : {};
                 const deadline = args.deadline ?? Date.now() + args.delay_seconds! * 1000;
+                if (reply && deadline > Date.now() + 86400000) throw new Error("指定回复最长等待一天");
                 const task = await tracked(
                     store.enqueue({ ...boundTarget, ...watch, deadline, content: args.content, idempotencyKey: args.idempotency_key }, Date.now(), isCurrent),
                 );
@@ -252,7 +296,11 @@ export function apply(ctx: Context, config: Config) {
                     id: task.id,
                     status: task.status,
                     deadline: task.deadline,
-                    meaning: task.watchKey ? "等待指定群本人发言，超时作废" : "到期提交 Agent 处理，不保证发送消息",
+                    meaning: task.replyUser
+                        ? "等待指定成员引用机器人指定消息；不转发原文"
+                        : task.watchKey
+                          ? "等待指定群本人发言，超时作废"
+                          : "到期提交 Agent 处理，不保证发送消息",
                 });
             } catch (error) {
                 if (error instanceof TaskAcceptedAfterInvalidation) return { ...failure(error), accepted: { id: error.task.id, status: error.task.status } };

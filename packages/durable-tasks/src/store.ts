@@ -17,6 +17,8 @@ export interface ReminderInput extends TaskTarget {
     content: string;
     idempotencyKey: string;
     watchKey?: string;
+    replyUser?: string;
+    replyMessage?: string;
     watchedChannel?: string;
     attempt?: string;
 }
@@ -49,6 +51,8 @@ export function registerModels(ctx: Context) {
             content: "text",
             idempotencyKey: "string(128)",
             watchKey: "string(64)",
+            replyUser: "string",
+            replyMessage: "string",
             watchedChannel: "text",
             attempt: "string(36)",
             status: "string(16)",
@@ -138,6 +142,14 @@ export class TaskStore {
                     : {}),
             },
             { sort: { createdAt: "desc" }, limit: 100 },
+        );
+    }
+    public async signalReply(watchKey: string, replyUser: string, replyMessage: string, now: number) {
+        if (!replyUser || !replyMessage) return;
+        await this.db.set(
+            TABLE,
+            { owner: this.owner, status: "waiting", watchKey, replyUser, replyMessage, deadline: { $gt: now }, createdAt: { $lt: now } },
+            { status: "queued", deadline: now, updatedAt: now },
         );
     }
     public async signal(watchKey: string, requester: string, now: number) {
