@@ -16,7 +16,7 @@ function message(id: number, content: string, extra: Record<string, unknown> = {
     };
 }
 
-function setup() {
+function setup(floors = new Map<string, any>()) {
     let tick!: () => Promise<void>;
     let generation = 0;
     const snapshot = new Map<string, any>();
@@ -27,7 +27,17 @@ function setup() {
             tick = callback;
             return () => {};
         }),
-        database: { get: async (_table: string, query: { id: { $in: string[] } }) => query.id.$in.flatMap((id) => snapshot.get(id) ?? []) },
+        database: {
+            create: async (_table: string, row: any) => {
+                if (floors.has(row.id)) throw new Error("duplicate");
+                floors.set(row.id, row);
+                return row;
+            },
+            get: async (table: string, query: any) => {
+                const data = table === "worldstate.history_floors" ? floors : snapshot;
+                return (query.id.$in ?? [query.id]).flatMap((id: string) => (data.has(id) ? [data.get(id)] : []));
+            },
+        },
         $commander: { inferCommand: vi.fn() },
     };
     const world = {
@@ -190,4 +200,18 @@ it("counts a repeated broken page once per id and stops on no progress", async (
     f.get.mockResolvedValue({ messages: Array.from({ length: 30 }, (_, i) => message(i + 1, "hello", { message_seq: i + 1 })) });
     expect(await f.manager.refresh(f.session)).toMatchObject({ fetched: 60, duplicates: 30, failed: 30, failureStages: { decode: 30 } });
     expect(f.get).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the original observation across restart but excludes pre-migration history", async () => {
+    const db = new Map();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10500);
+    const a = setup(db);
+    await a.manager.refresh(a.session);
+    expect(db.size).toBe(1);
+    a.manager.stop();
+    clock.mockReturnValue(30000);
+    const b = setup(db);
+    b.get.mockResolvedValue({ messages: [message(1, "gap", { time: 20 }), message(2, "pre", { time: 9 })] });
+    expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 1, skipReasons: { before_first_observation: 1 } });
+    expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 0, skipReasons: { already_exists: 1, before_first_observation: 1 } });
 });

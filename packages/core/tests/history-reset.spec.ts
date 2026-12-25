@@ -94,7 +94,19 @@ it.each(["success", "delete failure", "participant failure"] as const)("releases
         if (outcome === "delete failure") throw new Error("delete failed");
         return { removed: 0 };
     });
-    const ctx: any = { command, logger, database: { get: async () => [], remove } };
+    const marks: boolean[] = [];
+    const ctx: any = {
+        command,
+        logger,
+        database: {
+            get: async () => [],
+            upsert: async (table: string, [row]: any[]) => {
+                expect(table).toBe("worldstate.history_floors");
+                marks.push(row.pending);
+            },
+            remove,
+        },
+    };
     const logging: any = { getLogger: () => logger };
     const memory = new SemanticMemoryManager(ctx, { l2_memory: { enabled: false } } as any, logging, {} as any);
     const service: any = { l2_manager: memory, l1_manager: { clearAgentHistory: async () => 0 }, recordSystemEvent: async () => {} };
@@ -117,6 +129,7 @@ it.each(["success", "delete failure", "participant failure"] as const)("releases
         expect(release).toHaveBeenCalledOnce();
         expect(result).toContain(outcome === "success" ? "操作成功" : "失败");
         expect(remove).toHaveBeenCalledTimes(outcome === "participant failure" ? 0 : outcome === "delete failure" ? 1 : 4);
+        expect(marks).toEqual(outcome === "success" ? [true, false] : outcome === "delete failure" ? [true] : []);
     } finally {
         stop();
     }

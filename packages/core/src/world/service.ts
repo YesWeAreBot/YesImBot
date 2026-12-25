@@ -17,6 +17,7 @@ import { HistoryCommandManager } from "./commands";
 import { ConversationStateManager, pruneConversationStates, registerConversationStateModel, type ConversationStateInput } from "./conversation-state";
 import { EventListenerManager } from "./event-listener";
 import { historyCoordinator, withHistoryBarrier } from "./history-coordinator";
+import { registerHistoryFloors, fenceRetention } from "./history-floor";
 import { InteractionManager } from "./interaction-manager";
 import { SemanticMemoryManager } from "./l2-semantic-memory";
 import { ArchivalMemoryManager } from "./l3-archival-memory";
@@ -546,6 +547,7 @@ export class WorldStateService extends YesImBotService<Config> {
     private registerModels(): void {
         registerConversationStateModel(this.ctx);
         registerChannelModel(this.ctx);
+        registerHistoryFloors(this.ctx);
         this.ctx.model.extend(
             TableName.BotMuteState,
             {
@@ -666,6 +668,8 @@ export class WorldStateService extends YesImBotService<Config> {
                 const expiresAt = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
                 // Recheck before each deletion. A second instance may register
                 // its policy while a previous database operation is in flight.
+                await fenceRetention(this.ctx.database, expiresAt.getTime());
+                if (!canPrune()) return false;
                 await this.ctx.database.remove(TableName.Messages, { timestamp: { $lt: expiresAt } });
                 this.l2_manager.pruneExpiredBuffers(expiresAt.getTime());
                 if (!canPrune()) return false;

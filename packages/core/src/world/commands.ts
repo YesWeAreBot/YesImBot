@@ -8,6 +8,7 @@ import { conversationChannelId } from "../shared/utils/conversation-scope";
 import { HISTORY_CHANNELS, sessionChannelType } from "./channel-metadata";
 import { HistoryConfig } from "./config";
 import { registerHistoryBackup } from "./history-backup-commands";
+import { fenceClear } from "./history-floor";
 import { registerHistoryInspection, type HistoryInspectionDependencies } from "./history-inspection";
 import { prepareHistoryReset } from "./history-reset";
 import { WorldStateService } from "./index";
@@ -240,6 +241,7 @@ export class HistoryCommandManager {
                                 .clearHistory(scope, async () => {
                                     await reset.ready;
                                     if (channelType && channelType !== "all") query = await this.typedChannelQuery(channelType);
+                                    await fenceClear(this.ctx.database, scope, true);
                                     const { removed: messagesRemoved } = await this.ctx.database.remove(TableName.Messages, query);
                                     const { removed: eventsRemoved } = await this.ctx.database.remove(TableName.SystemEvents, query);
                                     const { removed: l2ChunksRemoved } = await this.ctx.database.remove(TableName.L2Chunks, query);
@@ -256,6 +258,7 @@ export class HistoryCommandManager {
                                             if (error.code !== "ENOENT") throw error;
                                         }
                                     }
+                                    await fenceClear(this.ctx.database, scope, false);
                                     return {
                                         messagesRemoved,
                                         eventsRemoved,

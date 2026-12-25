@@ -61,6 +61,7 @@ for (const overlap of [false, true]) {
                 ]);
                 const entered = deferred(),
                     release = deferred();
+                const floors = new Map();
                 const actions = new Map<string, Function>();
                 const command = (name: string): any => {
                     const cmd = {
@@ -85,7 +86,14 @@ for (const overlap of [false, true]) {
                         logger: log,
                         command,
                         database: {
-                            get: async (table: string, query: any) => rows.get(table)!.filter((row) => matches(row, query)),
+                            upsert: async (table: string, values: any[]) => {
+                                if (table !== "worldstate.history_floors") throw new Error(table);
+                                for (const row of values) floors.set(row.id, row);
+                            },
+                            get: async (table: string, query: any) =>
+                                table === "worldstate.history_floors"
+                                    ? [floors.get(query.id)].filter(Boolean)
+                                    : rows.get(table)!.filter((row) => matches(row, query)),
                             create: async (table: string, row: any) => {
                                 if (row.id === "old") {
                                     if (commitFirst) rows.get(table)!.push(row);

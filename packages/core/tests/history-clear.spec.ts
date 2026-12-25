@@ -45,6 +45,7 @@ function fixture(chunkSize = 2) {
         [TableName.L3Diaries, []],
         [HISTORY_CHANNELS, channelRows.map((row) => ({ ...row }))],
     ]);
+    const floors = new Map();
     const actions = new Map<string, any>();
     const operations: string[] = [];
     const log = { info() {}, debug() {}, warn() {}, error() {} };
@@ -53,7 +54,12 @@ function fixture(chunkSize = 2) {
     let beforeSet = noop;
     let beforeGet = noop;
     const database = {
+        upsert: async (table: string, values: any[]) => {
+            if (table !== "worldstate.history_floors") throw new Error(table);
+            for (const row of values) floors.set(row.id, row);
+        },
         get: async (table: string, query: any) => {
+            if (table === "worldstate.history_floors") return [floors.get((query as any).id)].filter(Boolean);
             const snapshot = rows
                 .get(table)!
                 .filter((row) => matches(row, query))

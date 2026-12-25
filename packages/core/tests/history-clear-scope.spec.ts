@@ -21,6 +21,7 @@ async function fixture() {
     const files = ["qq/private_alice.agent.jsonl", "qq/group.agent.jsonl", "onebot/private_bob.agent.jsonl", "onebot/group.agent.jsonl"];
     const removals: any[] = [];
     const reads: any[] = [];
+    const floors = new Map();
     const actions = new Map<string, Function>();
     const logger = { info() {}, error() {}, warn() {} };
     // src 依据 HISTORY_CHANNELS 表判定频道类型（history.clear -a 与 Agent 日志归属保护）。
@@ -50,7 +51,12 @@ async function fixture() {
             logger,
             command,
             database: {
+                upsert: async (table: string, values: any[]) => {
+                    if (table !== "worldstate.history_floors") throw new Error(table);
+                    for (const row of values) floors.set(row.id, row);
+                },
                 get: async (table: string, query: { channelType?: string } = {}) => {
+                    if (table === "worldstate.history_floors") return [floors.get((query as any).id)].filter(Boolean);
                     reads.push({ table, query });
                     return (table === HISTORY_CHANNELS ? channels : []).filter((row) => !query.channelType || row.channelType === query.channelType);
                 },
