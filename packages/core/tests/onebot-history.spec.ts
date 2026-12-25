@@ -174,3 +174,20 @@ it("excludes the ambiguous second for a group first observed after a reset", asy
     expect(await f.manager.refresh(session)).toMatchObject({ stored: 1, skipped: 1, messageIds: ["2"] });
     f.manager.stop();
 });
+
+it("handles detached sessions without stripped and excludes protected input", async () => {
+    const f = setup();
+    f.session.bot.session = ({ message }: any) => ({ platform: "onebot", content: message.content });
+    f.get.mockResolvedValueOnce({ messages: [message(111, "hello"), message(112, "/conf hidden")] });
+    expect(await f.manager.refresh(f.session)).toMatchObject({ stored: 1, skipped: 1, failed: 0 });
+    expect(f.snapshot.has("111")).toBe(true);
+});
+it("counts a repeated broken page once per id and stops on no progress", async () => {
+    const f = setup();
+    f.session.bot.session = () => {
+        throw new TypeError("synthetic");
+    };
+    f.get.mockResolvedValue({ messages: Array.from({ length: 30 }, (_, i) => message(i + 1, "hello", { message_seq: i + 1 })) });
+    expect(await f.manager.refresh(f.session)).toMatchObject({ fetched: 60, duplicates: 30, failed: 30, failureStages: { decode: 30 } });
+    expect(f.get).toHaveBeenCalledTimes(2);
+});

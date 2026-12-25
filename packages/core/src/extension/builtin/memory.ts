@@ -182,7 +182,9 @@ export default class MemoryExtension {
     async conversationBackfill({ session, message_id, toolContext }: Infer<{ message_id?: string }>) {
         if (!session) return Failed("session 不可用");
         try {
-            return Success(await this.ctx.yesimbot.world.refreshOneBotHistory(session, message_id, toolContext?.signal));
+            const result = await this.ctx.yesimbot.world.refreshOneBotHistory(session, message_id, toolContext?.signal);
+            if (result.failed && !result.stored) return Failed(`历史补录未写入：${JSON.stringify(result)}`);
+            return Success({ ...result, outcome: result.failed ? "partial" : result.stored ? "stored" : "no_change" });
         } catch (error) {
             return Failed(`OneBot 历史补录失败：${String(error)}`);
         }
