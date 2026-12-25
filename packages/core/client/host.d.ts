@@ -8,3 +8,5 @@ export declare const store: {
 export declare const Schema: {
     new (serialized: unknown): import("./config-layout").FormSchema;
 };
+
+export declare function useConfig(): { value: { locale?: string } };

@@ -153,11 +153,11 @@ export class ToolService extends YesImBotService<Config> {
 
     private registerCommands() {
         const defaultToolPageSize = 5;
-        this.ctx.command("tool", "工具管理指令集");
-        this.ctx.command("extension", "扩展管理指令集");
+        this.ctx.command("tool", "管理工具");
+        this.ctx.command("extension", "管理扩展");
 
         this.ctx
-            .command("tool.list", "列出所有可用工具", { authority: 3 })
+            .command("tool.list", "列出可用工具", { authority: 3 })
             .option("filter", "-f <keyword:string> 按名称或描述过滤工具")
             .option("page", "--page <page:natural> 指定显示的页码 (默认为 1)", { fallback: 1 })
             .option("size", `--size <size:posint> 每页数量（默认 ${defaultToolPageSize}）`, { fallback: defaultToolPageSize })
@@ -211,7 +211,7 @@ export class ToolService extends YesImBotService<Config> {
             });
 
         this.ctx
-            .command("tool.info <name:string>", "显示工具的详细信息", { authority: 3 })
+            .command("tool.info <name:string>", "查看工具详情", { authority: 3 })
             .usage("查询并展示指定工具的详细信息，包括名称、描述、参数等")
             .example("tool.info search_web")
             .action(async ({ session }, name) => {
@@ -227,7 +227,7 @@ export class ToolService extends YesImBotService<Config> {
             });
 
         this.ctx
-            .command("tool.invoke <name:string> [params:text]", "调用工具", { authority: 3 })
+            .command("tool.invoke <name:string> [params:text]", "调用指定工具", { authority: 3 })
             .usage(
                 [
                     "调用指定的工具并传递参数",
@@ -262,7 +262,7 @@ export class ToolService extends YesImBotService<Config> {
             });
 
         this.ctx
-            .command("tool.delete <name:string>", "删除一个已注册的工具", { authority: 3 })
+            .command("tool.delete <name:string>", "移除已注册的工具", { authority: 3 })
             .usage("根据工具名称，从工具服务中卸载一个工具。此操作是临时的，服务重启后可能会被重新加载")
             .example("tool.delete web_search")
             .action(async ({ session }, name) => {
@@ -274,7 +274,7 @@ export class ToolService extends YesImBotService<Config> {
             });
 
         this.ctx
-            .command("extension.list", "列出所有已加载的扩展", { authority: 3 })
+            .command("extension.list", "列出已加载的扩展", { authority: 3 })
             .usage("查询并展示当前所有已成功加载的扩展及其描述")
             .example("extension.list")
             .action(() => {
@@ -314,7 +314,7 @@ export class ToolService extends YesImBotService<Config> {
         };
 
         this.ctx
-            .command("extension.set <name:string> <state:string>", "启用或禁用扩展", { authority: 3 })
+            .command("extension.set <name:string> <state:string>", "启用或停用扩展", { authority: 3 })
             .usage(`状态：on 启用，off 禁用。${extensionToggleUsage}`)
             .example("extension.set search on")
             .action(({ session }, name, state) => {

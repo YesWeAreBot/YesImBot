@@ -312,7 +312,7 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             .description("原生工具调用参数或格式异常时的追加纠正次数，默认 1；0 关闭自动纠正。仅在工具尚未执行时生效，多次纠正会增加请求耗时与用量"),
         contextInputBudgetTokens: Schema.natural()
             .default(16000)
-            .description("上下文软输入预算（估算 Token，默认 16000；0 关闭）。优先保留本次触发消息、引用原文和近期完整轮次；模型容量与输出预留仍独立检查"),
+            .description("每次请求尽量保留多少输入 token。填 0 不主动裁剪，仍受模型容量限制。优先保留触发消息、引用和最近的完整对话。"),
         heartbeat: Schema.number().min(1).max(10).default(5).role("slider").step(1).description("每轮回复最多进行几次模型决策（工具执行后继续决策也会计入）"),
         newMessageStrategy: Schema.union([
             Schema.const("skip").description("仅保留历史，跳过本次回复"),
@@ -329,16 +329,16 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             ])
                 .default("off")
                 .description("仅在发送前或段间复查时生效。允许复用、追加或替换一个分段；只在该次决策中有效。"),
-            betweenSegmentsRefresh: Schema.boolean()
-                .default(false)
-                .description("已确认前段后，原提问者有新补充时允许暂停未发尾段并复查。与首次发送前复查共用每轮一次额度，需有剩余 heartbeat。"),
+            betweenSegmentsRefresh: Schema.boolean().default(false).description("分段发送时：如果提问者有补充，暂停后面的几段。已经发出的内容不会重发。"),
             afterSendRefresh: Schema.boolean()
                 .default(false)
-                .description("本会话发送确认后，允许对原提问者的新触发或有效关注补充在同一轮复查。与发送前、段间共用一次额度，不额外启动任务。"),
-            beforeSendRefresh: Schema.boolean()
+                .description(
+                    "发送后：检查刚收到的补充，必要时再回一句或做一次表情回应。仅限本轮开始后 60 秒内，复查输入最多 16,000 token。关闭上下文软预算也不会取消此限制。",
+                ),
+            beforeSendRefresh: Schema.boolean().default(false).description("发送前：如果提问者又发了消息，先重新判断怎么回复。"),
+            dedupeRead: Schema.boolean()
                 .default(false)
-                .description("当前用户有新补充时，在首次发送前最多复查一次。占用剩余 heartbeat 次数，仅对复查覆盖的本人补充去重；skip 不生效。"),
-            dedupeRead: Schema.boolean().default(false).description("同轮有效决策已看到全部待续接触发的正文时，不再补回。看见不代表已经回答。"),
+                .description("如果本轮已读到所有待处理消息的正文，就不再为它们单独发起回复。即使没有逐条回答，也会跳过。"),
             minMessages: Schema.natural()
                 .min(1)
                 .max(256)
@@ -358,7 +358,7 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
             capacity: Schema.natural().min(1).max(4096).description("可同时等待的会话数上限"),
         })
             .collapse()
-            .description("忙时续接覆盖项。留空继承所选预设，跳过策略不生效。"),
+            .description("留空沿用所选策略。选择跳过时，以下设置不生效。发送前、分段时和发送后合计每轮最多重新判断一次，计入本轮决策次数。"),
         pendingTriggerCapacity: Schema.natural()
             .min(1)
             .max(4096)

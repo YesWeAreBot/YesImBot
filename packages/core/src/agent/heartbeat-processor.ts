@@ -251,18 +251,46 @@ export class HeartbeatProcessor {
                         checkpoint?.deliveredLocal?.length &&
                         !checkpoint.refreshed &&
                         refresh &&
-                        this.config.busyFollowUp?.afterSendRefresh &&
-                        heartbeatCount < this.config.heartbeat &&
-                        Date.now() - startedAt < 60000
+                        this.config.busyFollowUp?.afterSendRefresh
                     ) {
-                        const ids = refresh(seen, undefined, 1);
+                        const blocked =
+                            heartbeatCount >= this.config.heartbeat ? "决策次数已用完" : Date.now() - startedAt >= 60000 ? "已超过 60 秒" : undefined;
+                        const ids = blocked ? [] : refresh(seen, undefined, 1);
+                        if (!ids.length) this.logger.debug("发送后复查 · " + (blocked ?? "没有符合条件的新消息"));
                         if (ids.length) {
                             try {
                                 const next = await this._prepareLlmRequest(cycleStimulus, turnId, ids.slice(-8), undefined, undefined, true);
                                 assertReplyTurn();
                                 const visible = new Set(next.renderedMessageIds?.filter((id) => ids.includes(id)));
                                 const verified = refresh(seen, visible, next.attention?.() ?? 0);
-                                if (verified.length && Date.now() - startedAt < 60000 && (next.inputTokens ?? Infinity) <= 16000) {
+
+                                const elapsed = Date.now() - startedAt;
+                                const tokens = next.inputTokens;
+                                const reason = !visible.size
+                                    ? "新消息未进入上下文"
+                                    : !verified.length
+                                      ? "候选未通过复核"
+                                      : elapsed >= 60000
+                                        ? "已超过 60 秒"
+                                        : tokens == null || !Number.isFinite(tokens) || tokens < 0
+                                          ? "无法估算输入"
+                                          : tokens > 16000
+                                            ? "超过 16000 token"
+                                            : undefined;
+                                this.logger.debug(
+                                    "发送后复查 · " +
+                                        (reason ?? "进入最终决策") +
+                                        " · 候选 " +
+                                        ids.length +
+                                        " · 通过 " +
+                                        verified.length +
+                                        " · 输入 " +
+                                        (tokens ?? "未知") +
+                                        " · 耗时 " +
+                                        elapsed +
+                                        "ms",
+                                );
+                                if (!reason) {
                                     reviewed = new Set(verified);
                                     checkpoint.afterSendIds = reviewed;
                                     checkpoint.confirmed = new Set(checkpoint.deliveredLocal);

@@ -30,13 +30,13 @@ async function waitForReload(ready: Promise<void>): Promise<boolean> {
 }
 
 export function apply(ctx: Context, config: Config) {
-    ctx.command("conf", "查看和调整 YesImBot 配置", authority)
+    ctx.command("conf", "查看和修改配置", authority)
         .usage(`${pathHelp}\nconf.list 列出配置项，conf.get 读取，conf.set 修改，conf.check 检查模型引用。`)
         .action(() => "使用 conf.list [路径]、conf.get <路径>、conf.set <路径> <值> 或 conf.check。");
-    ctx.command("conf.check", "检查模型引用、任务分配与能力声明（不发起模型请求）", authority)
+    ctx.command("conf.check", "检查模型与任务配置，不发送请求", authority)
         .usage("示例：conf.check。此命令只检查本地声明，不连接提供商。")
         .action(() => checkConfiguration(config));
-    ctx.command("conf.list [key:string]", "列出可调整的配置路径、类型和状态", authority)
+    ctx.command("conf.list [key:string]", "查看可修改的配置项、类型和当前状态", authority)
         .usage(`${pathHelp}\n不填路径列出一级配置项。示例：conf.list providers[0].models[0]。`)
         .option("page", "-p <page:posint> 查询第几页，默认第 1 页")
         .action(({ options }, key) => {
@@ -54,7 +54,7 @@ export function apply(ctx: Context, config: Config) {
                 return shortError(error);
             }
         });
-    ctx.command("conf.get [key:string]", "读取配置值，隐藏凭据和地址", authority)
+    ctx.command("conf.get [key:string]", "查看配置值，隐藏凭据和地址", authority)
         .usage(`${pathHelp}\n示例：conf.get heartbeat。`)
         .action((_, key) => {
             if (!key) return "请输入有效的配置键";
@@ -70,7 +70,7 @@ export function apply(ctx: Context, config: Config) {
             }
         });
 
-    ctx.command("conf.set [key:string] [value:text]", "校验并修改指定配置项", authority)
+    ctx.command("conf.set [key:string] [value:text]", "检查并修改配置值", authority)
         .usage(`${pathHelp}\n值按配置类型解释：字符串可直接输入，布尔值用 true 或 false，对象和数组用 JSON。示例：conf.set heartbeat 7。`)
         .option("force", "-f <force:boolean> 强制重载插件")
         .action(async ({ options }, key, value) => {

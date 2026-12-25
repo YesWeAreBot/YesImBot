@@ -79,6 +79,9 @@ export class UsageLedger {
     private completed = new Set<string>();
     private readonly pending = new Map<string, UsageTicket>();
     private closed = false;
+    public get isClosed(): boolean {
+        return this.closed;
+    }
     private closing?: Promise<void>;
     private writes: Promise<void> = Promise.resolve();
     private writing = false;
@@ -315,6 +318,9 @@ export function getUsageLedger(ctx: Context, explicitOwner?: UsageOwner): UsageL
 /** Observe each transport call, so SDK tool steps and retries each have a record. */
 export function observeUsageFetch(ctx: Context, metadata: UsageMetadata, fetch: typeof globalThis.fetch, explicitOwner?: UsageOwner): typeof globalThis.fetch {
     return (async (url, init) => {
+        // A disposed owner must never create snapshots or write into its replacement.
+        const owner = resolveUsageOwner(ctx, explicitOwner) ?? ctx;
+        if (ledgers.get(owner)?.isClosed) return fetch(url, init);
         let finishSnapshot: (() => boolean) | undefined;
         try {
             finishSnapshot = beginContextSnapshot(ctx, { ...metadata, ...scopes.getStore() }, explicitOwner);
@@ -325,6 +331,10 @@ export function observeUsageFetch(ctx: Context, metadata: UsageMetadata, fetch: 
         try {
             ledger = getUsageLedger(ctx, explicitOwner);
             await ledger.ready();
+            if (ledger.isClosed) {
+                finishSnapshot?.();
+                return fetch(url, init);
+            }
             ticket = ledger.begin(metadata);
         } catch (error) {
             finishSnapshot?.();

@@ -81,7 +81,7 @@ export class HistoryCommandManager {
     }
 
     public register(): void {
-        const historyCmd = this.ctx.command("history", "管理聊天历史、记忆召回、上下文、用量与备份", { authority: 3 });
+        const historyCmd = this.ctx.command("history", "管理聊天记录、日记和备份", { authority: 3 });
         historyCmd.usage(
             "权限：管理员（等级至少为 3）。count/recall/diary 默认作用于当前会话；context/tokens 默认查询整个实例。clear 可扩大删除范围，backup 仅覆盖核心历史，具体范围请查看对应子指令的 -h。",
         );
@@ -90,7 +90,7 @@ export class HistoryCommandManager {
         registerHistoryBackup(this.ctx, historyCmd, this.service);
 
         historyCmd
-            .subcommand(".recall [query:text]", "召回完整原文并注入当前上下文", { authority: 3 })
+            .subcommand(".recall [query:text]", "查找原消息并加入当前上下文", { authority: 3 })
             .option("kind", "-k <kind:string> messages、l2 或 l3（默认 l3）")
             .option("start", "--start <start:string> 开始日期或时间")
             .option("end", "--end <end:string> 结束日期或时间")
@@ -123,7 +123,7 @@ export class HistoryCommandManager {
                 }
             });
         historyCmd
-            .subcommand(".diary [date:string]", "手动生成 L3 日记并注入当前上下文", { authority: 3 })
+            .subcommand(".diary [date:string]", "生成指定日期的日记并加入当前上下文", { authority: 3 })
             .option("display", "--display 同时向聊天窗口显示完整结果")
             .usage(
                 "范围：当前会话。需要启用 L3 并有足够的新消息材料；省略日期时生成今天的日记。结果默认静默注入，--display 才显示到聊天窗口。日期使用服务器本地时区。",
@@ -143,7 +143,7 @@ export class HistoryCommandManager {
             });
 
         historyCmd
-            .subcommand(".count", "统计所选频道保存的消息数量")
+            .subcommand(".count", "统计所选频道的消息数")
             .option("platform", "-p <platform:string> 指定平台")
             .option("channel", "-c <channel:string> 指定频道ID")
             .option("target", "-t <target:string> 指定目标 'platform:channelId'")
@@ -164,7 +164,7 @@ export class HistoryCommandManager {
             });
 
         historyCmd
-            .subcommand(".clear", "清除指定频道的历史记录", { authority: 3 })
+            .subcommand(".clear", "删除所选频道的历史记录", { authority: 3 })
             .option("all", "-a <type:string> 清理全部指定类型的频道（private、guild、all），不能与 -p、-c、-t 混用")
             .option("platform", "-p <platform:string> 指定平台")
             .option("channel", "-c <channel:string> 指定频道ID (多个用逗号分隔)")

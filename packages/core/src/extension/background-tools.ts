@@ -96,10 +96,10 @@ export class BackgroundTools {
 
     public registerCommands() {
         this.ctx
-            .command("tool.tasks [id:string]", "查看当前会话后台任务", { authority: 3 })
+            .command("tool.tasks [id:string]", "查看本会话的后台任务", { authority: 3 })
             .action(({ session }, id) => this.command(() => this.queryCurrent(session, id)));
         this.ctx
-            .command("tool.tasks.cancel <id:string>", "强制取消当前会话后台任务", { authority: 3 })
+            .command("tool.tasks.cancel <id:string>", "取消本会话的后台任务", { authority: 3 })
             .action(({ session }, id) => this.command(() => this.cancel(session, id)));
     }
     private async command(task: () => unknown) {

@@ -16,7 +16,7 @@ function receipt(report: any) {
         report.status === "conflict"
             ? "冲突，未写入"
             : report.status === "partial"
-              ? "恢复中断，已有或可能已有部分效果，请预检后重试"
+              ? "恢复中断，部分记录可能已写入。请先检查备份，再重试。"
               : report.status === "restored"
                 ? "四表增量恢复完成"
                 : "预检通过";
@@ -37,7 +37,7 @@ export function registerHistoryBackup(ctx: Context, command: Command, world: Wor
         return { platform, channelId, selfId, ...(channelType ? { channelType } : {}) };
     };
     command
-        .subcommand(".backup", "备份当前频道的核心历史", { authority: 3 })
+        .subcommand(".backup", "备份当前频道的聊天记录和记忆", { authority: 3 })
         .usage(limitation)
         .action(async ({ session }) => {
             try {
@@ -52,11 +52,15 @@ export function registerHistoryBackup(ctx: Context, command: Command, world: Wor
         });
     for (const restore of [false, true])
         command
-            .subcommand(restore ? ".backup.restore [id:string]" : ".backup.check <id:string>", restore ? "增量补回当前频道的缺失历史" : "预检当前频道备份", {
-                authority: 3,
-            })
+            .subcommand(
+                restore ? ".backup.restore [id:string]" : ".backup.check <id:string>",
+                restore ? "补回当前频道缺失的记录，保留新消息" : "检查备份与现有记录的差异，不写入数据",
+                {
+                    authority: 3,
+                },
+            )
             .usage(
-                `${restore ? "备份 ID 可选；history.backup.restore 默认恢复当前频道最新备份（仅选择当前实例、平台及机器人的有效备份）；history.backup.restore <备份ID> 恢复指定备份。无备份时请先执行 history.backup。 " : ""}${limitation} 恢复只补缺失行；相同ID内容不同则整批拒绝。写入失败不保证回滚，回执会报告部分效果。`,
+                `${restore ? "备份 ID 可选；history.backup.restore 默认恢复当前频道最新备份（仅选择当前实例、平台及机器人的有效备份）；history.backup.restore <备份ID> 恢复指定备份。无备份时请先执行 history.backup。 " : ""}${limitation} 恢复时只补缺失的记录，保留原时间和备份后的新消息。如果同一 ID 的内容不同，整批取消。写入中断时，部分记录可能已恢复，请先检查再重试。`,
             )
             .action(async ({ session }, id) => {
                 try {

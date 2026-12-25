@@ -45,10 +45,8 @@ export function registerDecisionCommands(
         });
 
     if (!history) return;
-    addHistoryFilters(ctx.command("chat.decisions [limit:natural]", "查看本地决策记录（也可用 chat.decision --history）", { authority: 3 })).action(
-        ({ session, options }, limit) => {
-            if (!session?.platform || !session.selfId || !session.channelId) return "请在目标群聊或私聊中执行指令。";
-            return queryHistory(session, options ?? {}, limit);
-        },
-    );
+    addHistoryFilters(ctx.command("chat.decisions [limit:natural]", "查看本地保存的回复决策", { authority: 3 })).action(({ session, options }, limit) => {
+        if (!session?.platform || !session.selfId || !session.channelId) return "请在目标群聊或私聊中执行指令。";
+        return queryHistory(session, options ?? {}, limit);
+    });
 }

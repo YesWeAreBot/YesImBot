@@ -32,6 +32,23 @@ export interface BackfillResult {
     messageIds: string[];
 }
 
+export function backfillFailureReason(error: unknown): string {
+    if (!(error instanceof Error)) return "未知异常";
+    switch (error.message) {
+        case "补录期间会话授权或历史状态已改变":
+        case "当前适配器没有 OneBot 历史查询接口":
+        case "OneBot 历史查询目标 ID 无效":
+        case "OneBot 历史查询超时":
+        case "OneBot 历史响应未返回消息列表":
+            return error.message;
+    }
+    if (error.name === "AbortError") return "请求已取消";
+    if (error.name === "TimeoutError") return "请求超时";
+    const code = (error as NodeJS.ErrnoException).code;
+    if (typeof code === "string" && ["ETIMEDOUT", "ECONNRESET", "ECONNREFUSED", "SQLITE_BUSY", "SQLITE_CONSTRAINT"].includes(code)) return code;
+    return "未分类异常";
+}
+
 const numericId = (value: unknown) => (typeof value === "string" && /^-?\d+$/.test(value)) || Number.isSafeInteger(value);
 const PAGE_SIZE = 30;
 const MAX_PAGES = 3;
@@ -144,7 +161,7 @@ export class OneBotHistoryBackfill {
                 try {
                     await this.sync(target, "onebot-periodic");
                 } catch (error) {
-                    this.logger.debug(`OneBot 历史补录未完成 · ${target.channelId} · ${error.name ?? "未知错误"}`);
+                    this.logger.debug("OneBot 历史补录未完成 · 周期同步 · " + backfillFailureReason(error));
                 }
             }
         } finally {

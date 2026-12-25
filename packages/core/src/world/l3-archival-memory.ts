@@ -129,6 +129,7 @@ export class ArchivalMemoryManager {
                 ]);
                 if (!active()) return;
                 if (messageCount < 5 || messageCount - (previousCount ?? 0) < threshold) continue;
+                this.logger.debug("日记达到消息阈值 · 当天 " + messageCount + " · 上次 " + (previousCount ?? 0) + " · 阈值 " + threshold);
                 const generated = await this.generateDiaryForChannel(message.platform, message.channelId, date, undefined, true, true);
                 if (generated) check.dirty = true;
             }

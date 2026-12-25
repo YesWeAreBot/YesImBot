@@ -387,7 +387,7 @@ async function contextLines(ctx: Context, options: InspectionOptions, deps?: His
 export function registerHistoryInspection(ctx: Context, historyCmd: any, deps?: HistoryInspectionDependencies): void {
     const cache = new InspectionPages();
     for (const kind of ["tokens", "context"] as const) {
-        const command = historyCmd.subcommand(`.${kind}`, kind === "tokens" ? "查询实例用量统计" : "只读查看实例上下文", { authority: 3 });
+        const command = historyCmd.subcommand(`.${kind}`, kind === "tokens" ? "查看当前实例的用量统计" : "查看当前实例的上下文", { authority: 3 });
         const labels: Record<Dimension, string> = {
             adapter: "平台名，例如 onebot（不含群号）",
             bot: "机器人账号 ID",

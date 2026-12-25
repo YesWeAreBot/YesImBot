@@ -7,6 +7,7 @@ import { Context, Service } from "koishi";
 import { AgentCore } from "./agent";
 import { AssetService } from "./asset";
 import * as ConfigCommand from "./commands/config";
+import { registerCommandDescriptions } from "./commands/descriptions";
 import { Config, CONFIG_VERSION, migrateConfig } from "./config";
 import { ToolService } from "./extension";
 import { LoggerService } from "./logger";
@@ -65,6 +66,7 @@ export default class YesImBot extends Service<Config> {
     constructor(ctx: Context, config: Config) {
         super(ctx, "yesimbot", true);
 
+        registerCommandDescriptions(ctx);
         ctx.console.addEntry({
             dev: path.resolve(__dirname, "../client/index.ts"),
             prod: path.resolve(__dirname, "../dist"),

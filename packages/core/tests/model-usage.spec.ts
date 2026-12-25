@@ -231,3 +231,20 @@ it("combines reported cache reads and preserves missing writes across tool searc
     expect(usage).toMatchObject({ prompt_tokens: 13, completion_tokens: 2, total_tokens: 15, prompt_tokens_details: { cached_tokens: 5 } });
     expect(usage.prompt_tokens_details.cache_write_tokens).toBeUndefined();
 });
+
+it("passes late requests through once without reopening a disposed ledger", async () => {
+    const { ctx, ledger } = await fixture();
+    const warnings: string[] = [];
+    ctx.logger = () => ({ warn: (message: string) => warnings.push(message) });
+    let calls = 0;
+    const request = observeUsageFetch(ctx, metadata, async () => {
+        calls++;
+        return new Response("ok");
+    });
+    await ledger.close();
+    expect(await (await request("https://test.invalid")).text()).toBe("ok");
+    expect(calls).toBe(1);
+    expect(warnings).toEqual([]);
+    expect(getUsageLedger(ctx)).toBe(ledger);
+    expect((await ledger.snapshot()).records).toHaveLength(0);
+});

@@ -25,7 +25,26 @@ interface PendingCommand {
     configCommand?: boolean;
 }
 
+// Only live deliveries enter this window. A database duplicate may be a backfilled message.
+export class LiveDeliveryWindow {
+    private readonly seen = new Map<string, number>();
+    clear() {
+        this.seen.clear();
+    }
+    accept(session: Session, generation?: number, now = Date.now()): boolean {
+        if (!session.messageId || !session.platform || !session.selfId || !conversationChannelId(session)) return true;
+        const key = JSON.stringify([session.platform, session.selfId, session.isDirect, conversationChannelId(session), generation, session.messageId]);
+        const previous = this.seen.get(key);
+        if (previous !== undefined && now >= previous && now - previous < 120000) return false;
+        this.seen.delete(key);
+        if (this.seen.size >= 4096) this.seen.delete(this.seen.keys().next().value!);
+        this.seen.set(key, now);
+        return true;
+    }
+}
+
 export class EventListenerManager {
+    private readonly liveDeliveries = new LiveDeliveryWindow();
     private readonly disposers: Array<() => boolean> = [];
     private readonly pendingCommands = new Map<string, PendingCommand[]>();
     private cleanupTimer?: () => void;
@@ -56,6 +75,7 @@ export class EventListenerManager {
         this.disposers.forEach((dispose) => dispose());
         this.disposers.length = 0;
         this.pendingCommands.clear();
+        this.liveDeliveries.clear();
     }
 
     public cleanupPendingCommands(): void {
@@ -125,6 +145,10 @@ export class EventListenerManager {
                         }
 
                         if (result === undefined && !(session as any)["__commandHandled"]) {
+                            if (!this.liveDeliveries.accept(session, generation)) {
+                                this.logger.debug("已处理过这条实时消息，跳过重复的回复判断");
+                                return result;
+                            }
                             const hooks = this.ctx.lifecycle.filterHooks(this.ctx.lifecycle._hooks["yesimbot/before-user-stimulus"] || [], session);
                             const results = await Promise.allSettled(hooks.map((hook) => Promise.resolve().then(() => hook.callback.call(session, session))));
                             for (const result of results) {

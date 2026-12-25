@@ -1,13 +1,16 @@
-import { Schema, store } from "@koishijs/client";
+import { Schema, store, useConfig } from "@koishijs/client";
 import { computed, defineComponent, h, ref, resolveComponent, shallowRef, watch } from "vue";
 
 import { configFieldLabel, createConfigLayout, readConfigEntry, writeConfigEntry } from "./config-layout";
 import type { ConfigEntry, ConfigGroup } from "./config-layout";
+import { englishSchema, fieldsEn, sectionsEn } from "./english";
 import { ModelGroups } from "./model-groups";
 import { SearchEngineSelection } from "./search-engine-selection";
 
 import "./section.css";
 
+const english = () => useConfig().value.locale?.toLowerCase().split("-")[0] === "en";
+const sectionLabel = (item: { id: string; label: string }) => (english() ? (sectionsEn[item.id] ?? item.label) : item.label);
 let nextGroupId = 0;
 
 // Both levels own a real fold boundary. Native intersect intentionally disables
@@ -29,7 +32,14 @@ export const ConfigFold = defineComponent({
                             "aria-controls": bodyId,
                             onClick: () => (collapsed.value = !collapsed.value),
                         },
-                        [h("span", props.label), h("span", { class: "yib-config-toggle", "aria-hidden": true }, collapsed.value ? "展开" : "收起")],
+                        [
+                            h("span", props.label),
+                            h(
+                                "span",
+                                { class: "yib-config-toggle", "aria-hidden": true },
+                                english() ? (collapsed.value ? "Expand" : "Collapse") : collapsed.value ? "展开" : "收起",
+                            ),
+                        ],
                     ),
                 ]),
                 // Do not unmount native controls when folding: drafts and menu state
@@ -74,6 +84,7 @@ export const ConfigSection = defineComponent({
 });
 
 function nativeSchema(entry: ConfigEntry, inline: boolean) {
+    if (english()) entry = { ...entry, schema: englishSchema(entry.schema, entry.path.join(".")) };
     if (!["object", "intersect"].includes(entry.schema.type)) return entry.schema;
     return { ...entry.schema, meta: { ...entry.schema.meta, description: inline ? undefined : entry.schema.meta.description, collapse: !inline } };
 }
@@ -129,7 +140,11 @@ export const PurposeConfig = defineComponent({
                 {
                     title: () => [
                         h("span", { class: "prefix" }, `${props.prefix ?? ""}${entry.path.slice(0, -1).join(".")}${entry.path.length > 1 ? "." : ""}`),
-                        h("span", { title: entry.path.join(".") }, configFieldLabel(entry.path)),
+                        h(
+                            "span",
+                            { title: entry.path.join(".") },
+                            english() ? (fieldsEn[entry.path.join(".")] ?? configFieldLabel(entry.path)) : configFieldLabel(entry.path),
+                        ),
                     ],
                 },
             );
@@ -141,7 +156,7 @@ export const PurposeConfig = defineComponent({
             ];
             return group.fold === false
                 ? h("div", { key: group.id, class: "yib-config-direct" }, content())
-                : h(ConfigFold, { key: group.id, label: group.label, nested: true }, { default: content });
+                : h(ConfigFold, { key: group.id, label: sectionLabel(group), nested: true }, { default: content });
         };
         return () =>
             h("div", { ...attrs, class: ["yib-config-layout", attrs.class] }, [
@@ -149,7 +164,7 @@ export const PurposeConfig = defineComponent({
                 ...layout.value.map((category, index) =>
                     h(
                         ConfigFold,
-                        { key: category.id, label: category.label, expanded: index === 0 },
+                        { key: category.id, label: sectionLabel(category), expanded: index === 0 },
                         {
                             default: () => category.groups.map(renderGroup),
                         },
