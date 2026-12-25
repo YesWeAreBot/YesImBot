@@ -120,7 +120,7 @@ it("uses bounded NapCat pagination and de-duplicates the overlapping boundary", 
     });
     f.get.mockResolvedValueOnce({ messages: [message(1, "overlap"), message(100, "missing")] });
     expect(await f.manager.refresh(f.session)).toMatchObject({ fetched: 32, stored: 31, skipped: 1, failed: 0 });
-    expect(f.get).toHaveBeenNthCalledWith(2, "get_group_msg_history", { group_id: 123, count: 30, message_seq: "1", reverseOrder: false });
+    expect(f.get).toHaveBeenNthCalledWith(2, "get_group_msg_history", { group_id: 123, count: 30, message_seq: "1", reverseOrder: true });
     expect(f.snapshot.get("100")?.sender.discovery).toBe("onebot-tool");
     f.manager.stop();
 });

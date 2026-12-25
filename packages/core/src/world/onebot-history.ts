@@ -228,7 +228,9 @@ export class OneBotHistoryBackfill {
                 if (!numericId(cursor) || cursors.has(String(cursor))) break;
                 cursors.add(String(cursor));
                 if (snowluma && !Number.isSafeInteger(Number(cursor))) break;
-                cursorParams = snowluma ? { message_id: Number(cursor), reverse_order: true } : { message_seq: String(cursor), reverseOrder: false };
+                cursorParams = snowluma
+                    ? { message_id: Number(cursor), reverse_order: true }
+                    : { message_seq: String(cursor), reverseOrder: !session.isDirect && (this.settings?.backend ?? "napcat") === "napcat" };
             }
             assertCurrent();
         }
