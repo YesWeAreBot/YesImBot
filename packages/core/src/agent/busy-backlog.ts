@@ -1,8 +1,9 @@
 import type { AgentStimulus } from "../world";
 import type { AgentBehaviorConfig, BusyFollowUpConfig } from "./config";
+import { extractSessionMentions } from "./mention";
 
 export function refreshEnabled(options?: BusyFollowUpConfig): boolean {
-    return !!(options?.beforeSendRefresh || options?.betweenSegmentsRefresh);
+    return !!(options?.afterSendRefresh || options?.beforeSendRefresh || options?.betweenSegmentsRefresh);
 }
 
 export interface BusySignal {
@@ -11,7 +12,7 @@ export interface BusySignal {
     refreshAllowed?: boolean;
 }
 
-export type RefreshProbe = (seen: ReadonlySet<string>, visible?: ReadonlySet<string>) => string[];
+export type RefreshProbe = (seen: ReadonlySet<string>, visible?: ReadonlySet<string>, after?: number) => string[];
 export type ConfirmRead = (messageIds: ReadonlySet<string>, reviewed?: ReadonlySet<string>) => void;
 
 export interface BusyCandidate {
@@ -20,7 +21,7 @@ export interface BusyCandidate {
     receivedAt: number;
 }
 
-type Entry = BusySignal & { sameAuthor: boolean; receivedAt: number; trigger: boolean; read: boolean; candidate?: BusyCandidate };
+type Entry = BusySignal & { addressedElsewhere: boolean; sameAuthor: boolean; receivedAt: number; trigger: boolean; read: boolean; candidate?: BusyCandidate };
 
 /** Owned by one running user turn. Never infer coverage from time, order, or another turn. */
 export class BusyBacklog {
@@ -63,7 +64,13 @@ export class BusyBacklog {
             if (this.entries.size >= 256) {
                 return "incomplete";
             }
+            const mentions = this.options.afterSendRefresh && item.session ? extractSessionMentions(item.session) : undefined;
             entry = {
+                addressedElsewhere: !!(
+                    mentions?.mentionsOther ||
+                    mentions?.mentionsAll ||
+                    (item.session?.quote?.user?.id && item.session.quote.user.id !== item.session.selfId)
+                ),
                 sameAuthor:
                     refreshAllowed &&
                     !!this.owner.session?.userId &&
@@ -99,7 +106,7 @@ export class BusyBacklog {
     }
 
     /** Probe only; read acknowledgement waits for a completed decision. */
-    readonly refreshIds: RefreshProbe = (seen, visible) => {
+    readonly refreshIds: RefreshProbe = (seen, visible, after) => {
         if (!refreshEnabled(this.options)) return [];
         const { minMessages, minWeight, maxWaitSeconds } = this.options;
         const seconds = maxWaitSeconds ?? this.defaultWait;
@@ -109,9 +116,15 @@ export class BusyBacklog {
             directed = false;
         for (const [id, item] of this.entries) {
             if ((visible && !visible.has(id)) || !item.sameAuthor || item.receivedAt <= cutoff || seen.has(id) || id === this.owner.session.messageId) continue;
+            if (after !== undefined && (item.addressedElsewhere || (!item.trigger && !(after > 0)))) continue;
             ids.push(id);
             weight += item.weight;
             directed ||= item.directed;
+        }
+        if (after !== undefined && after > 0) {
+            // A passive supplement needs progressively more evidence as attention fades.
+            if (!ids.some((id) => this.entries.get(id)?.trigger) && ids.length * after < 0.5) return [];
+            weight += after;
         }
         if (!directed && (minMessages != null || minWeight != null) && ids.length < (minMessages ?? Infinity) && weight < (minWeight ?? Infinity)) return [];
         return ids;

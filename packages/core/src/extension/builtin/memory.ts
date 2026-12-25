@@ -215,6 +215,9 @@ export default class MemoryExtension {
             sourceMessageIds: Schema.array(Schema.string()).max(10).required(),
             expectedRevision: Schema.number().min(0).step(1).required(),
             followUp: Schema.object({
+                attentionOnly: Schema.boolean().description(
+                    "只关注，不唤醒、不增加回复意愿。启用发送后复查时，仅帮助判断本轮原提问者的新补充是否值得再看；随时间衰减。",
+                ),
                 userIds: Schema.array(Schema.string().max(255)).min(1).max(10).required().description("等待的用户 ID"),
                 durationSeconds: Schema.number().min(1).max(86400).required().description("等待有效时间（秒），不超过管理者配置上限"),
             }),

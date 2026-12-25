@@ -248,7 +248,10 @@ export class WorldStateService extends YesImBotService<Config> {
     }
 
     public updateConversationState(session: Session, input: ConversationStateInput) {
-        if (input.followUp && this.config.continuation) {
+        if (input.followUp?.attentionOnly === true) {
+            if (!this.config.busyFollowUp?.afterSendRefresh || this.config.newMessageStrategy === "skip") throw new Error("发送后关注未启用");
+            if (input.followUp.durationSeconds > (this.config.continuation?.maxDurationSeconds ?? 300)) throw new Error("等待时长超过配置上限");
+        } else if (input.followUp && this.config.continuation) {
             if (!this.config.continuation.enabled) throw new Error("会话续接未启用");
             if (input.followUp.durationSeconds > this.config.continuation.maxDurationSeconds) throw new Error("等待时长超过配置上限");
         }

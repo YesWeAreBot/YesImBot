@@ -206,7 +206,7 @@ export class StimulusScheduler {
         try {
             const refresh: RefreshProbe | undefined =
                 backlog && refreshEnabled(this.config.busyFollowUp)
-                    ? (seen, visible) => (this.backlogs.get(channelKey) === backlog ? backlog.refreshIds(seen, visible) : [])
+                    ? (seen, visible, after) => (this.backlogs.get(channelKey) === backlog ? backlog.refreshIds(seen, visible, after) : [])
                     : undefined;
             await this.taskCallback(stimulus, backlog?.confirmRead, refresh);
         } catch (error) {

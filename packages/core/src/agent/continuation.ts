@@ -21,7 +21,7 @@ export function matchContinuation(
 ): ContinuationMatch | undefined {
     const state = result?.unknown === false ? result.state : undefined;
     const waiting = state?.followUp;
-    if (!config?.enabled || !state || !waiting || !waiting.userIds.includes(session.userId!)) return;
+    if (waiting?.attentionOnly || !config?.enabled || !state || !waiting || !waiting.userIds.includes(session.userId!)) return;
     const registered = Date.parse(state.updatedAt);
     const duration = config.maxDurationSeconds;
     if (!Number.isFinite(registered) || !Number.isFinite(duration) || duration < 1) return;

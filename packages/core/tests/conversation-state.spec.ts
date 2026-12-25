@@ -439,3 +439,15 @@ for (const allowGlobalRetention of [undefined, false]) {
         expect((await f.world.getConversationState(f.session())).state?.topic).toBe(update.topic);
     });
 }
+
+it("persists attention without promoting it to a normal invitation", async () => {
+    const f = await fixture();
+    await f.add(source("a"));
+    const input = { ...update, followUp: { userIds: ["alice"], durationSeconds: 60, attentionOnly: true } };
+    f.world.config.continuation = { enabled: false, maxDurationSeconds: 90 };
+    await expect(Promise.resolve().then(() => f.world.updateConversationState(f.session(), input))).rejects.toThrow(/关注/);
+    f.world.config.busyFollowUp = { afterSendRefresh: true };
+    expect(() => f.world.updateConversationState(f.session(), { ...input, followUp: { ...input.followUp, attentionOnly: false } })).toThrow(/续接/);
+    await f.world.updateConversationState(f.session(), input);
+    expect((await f.restart().getConversationState(f.session())).state.followUp.attentionOnly).toBe(true);
+});
