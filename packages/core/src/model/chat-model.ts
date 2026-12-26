@@ -13,7 +13,7 @@ import { ModelAbility, ModelConfig } from "./config";
 import { parseContextLimit } from "./context-limit";
 import { observeModelReportRequest, withModelConversationReport } from "./conversation-capture";
 import { getNativeFetchProtocol } from "./native-fetch";
-import { experimentalModel, withExperimentalRequest } from "./native/experimental";
+import { experimentalModel, supportsExperimentalMessages, withExperimentalRequest } from "./native/experimental";
 import { StreamDiagnostics } from "./stream-diagnostics";
 import { observeUsageFetch, withUsageScope } from "./usage";
 import type { UsageOwner } from "./usage-owner";
@@ -66,6 +66,26 @@ export interface ChatRequestOptions {
 export interface IChatModel extends BaseModel {
     chat(options: ChatRequestOptions): Promise<GenerateTextResult>;
     isVisionModel(): boolean;
+}
+
+export function isExperimentalChatRequest(
+    modelConfig: ModelConfig | undefined,
+    options: Pick<ChatRequestOptions, "singleStep" | "requestPurpose" | "messages"> & { tools?: unknown[] },
+): boolean {
+    return Boolean(
+        modelConfig &&
+        options.singleStep &&
+        options.requestPurpose === "主对话" &&
+        options.tools?.length &&
+        !modelConfig.disableNativeToolCalling &&
+        experimentalModel(modelConfig) &&
+        supportsExperimentalMessages(modelConfig.experimentProvider, options.messages as ReadonlyArray<{ role?: string; tool_calls?: unknown }>),
+    );
+}
+
+export function resolveChatUseStream(modelConfig: ModelConfig | undefined, options: ChatRequestOptions): boolean {
+    if (isExperimentalChatRequest(modelConfig, options)) return false;
+    return options.stream ?? modelConfig?.parameters?.stream ?? true;
 }
 
 /**
@@ -138,14 +158,9 @@ export class ChatModel extends BaseModel implements IChatModel {
      * 根据配置和运行时参数，自动选择流式或非流式处理
      */
     public async chat(options: ChatRequestOptions): Promise<GenerateTextResult> {
-        // 优先级: 运行时参数 > 模型配置 > 默认值 (true)
-        const experiment =
-            options.singleStep &&
-            options.requestPurpose === "主对话" &&
-            options.tools?.length &&
-            !this.config.disableNativeToolCalling &&
-            experimentalModel(this.config);
-        const useStream = experiment ? false : (options.stream ?? this.config.parameters?.stream ?? true);
+        // 优先级: 实验通道强制非流式 > 运行时参数 > 模型配置 > 默认值 (true)
+        const experiment = isExperimentalChatRequest(this.config, options);
+        const useStream = resolveChatUseStream(this.config, options);
         const requestId = `chat-${++ChatModel.requestSequence}`;
         const chatOptions = this.buildChatOptions(options);
         const fetch = chatOptions.fetch!;

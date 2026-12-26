@@ -142,3 +142,62 @@ it("keeps the streaming total timeout after receiving content", async () => {
         expect((failure.cause as Error).message).toContain("Request timed out");
     }
 });
+
+it("applies the non-streaming timeout policy when experimental dynamic context forces non-stream transport", async () => {
+    const logger: any = { extend: () => logger };
+    for (const level of ["debug", "info", "warn", "error", "success"]) logger[level] = () => {};
+    const ctx: any = stubCtx({ logging: { getLogger: () => logger } });
+    const streams: boolean[] = [];
+    const fetch = (async (_url, init) => {
+        const body = JSON.parse(init!.body as string);
+        streams.push(body.stream);
+        await new Promise<void>((resolve, reject) => {
+            const signal = init!.signal!;
+            signal.throwIfAborted();
+            const onAbort = () => {
+                clearTimeout(timer);
+                reject(signal.reason);
+            };
+            const timer = setTimeout(() => {
+                signal.removeEventListener("abort", onAbort);
+                resolve();
+            }, 75);
+            signal.addEventListener("abort", onAbort, { once: true });
+        });
+        return new Response(JSON.stringify({ choices: [{ index: 0, message: { role: "assistant", content: "reply" }, finish_reason: "stop" }], usage }), {
+            headers: { "content-type": "application/json" },
+        });
+    }) as typeof globalThis.fetch;
+    const model = new ChatModel(
+        ctx,
+        (modelId) => ({ model: modelId, baseURL: "https://timeout.invalid/v1/", apiKey: "test" }),
+        {
+            modelId: "deepseek-flash",
+            experimentProvider: "DeepSeek",
+            deferredTools: ["lookup"],
+            abilities: [ModelAbility.Chat, ModelAbility.FunctionCalling],
+            parameters: { stream: true },
+            timeoutPolicy: { firstTokenTimeout: 0.025, totalTimeout: 0.5 },
+            retryPolicy: { maxRetries: 0 },
+        },
+        fetch,
+        loggingStub(logger),
+    );
+    const switcher = new ChatModelSwitcher(
+        ctx,
+        { name: "test", models: [{ providerName: "test", modelId: "deepseek-flash" }] },
+        () => model,
+        loggingStub(logger),
+    );
+    const reply = await switcher.chat({
+        requestPurpose: "主对话",
+        singleStep: true,
+        messages: [
+            { role: "system", content: "sys" },
+            { role: "user", content: "hello" },
+        ],
+        tools: [{ type: "function", function: { name: "lookup", description: "lookup", parameters: { type: "object", properties: {} } } }],
+    });
+    expect(reply.text).toBe("reply");
+    expect(streams).toEqual([false]);
+});

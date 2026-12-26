@@ -102,6 +102,7 @@ export class EventListenerManager {
     private registerEventListeners(): void {
         this.disposers.push(
             this.ctx.middleware(async (session, next) => {
+                const receivedAt = Date.now();
                 if (!this.service.isChannelAllowed(session)) {
                     return next();
                 }
@@ -150,7 +151,9 @@ export class EventListenerManager {
                                 return result;
                             }
                             const hooks = this.ctx.lifecycle.filterHooks(this.ctx.lifecycle._hooks["yesimbot/before-user-stimulus"] || [], session);
-                            const results = await Promise.allSettled(hooks.map((hook) => Promise.resolve().then(() => hook.callback.call(session, session))));
+                            const results = await Promise.allSettled(
+                                hooks.map((hook) => Promise.resolve().then(() => hook.callback.call(session, session, receivedAt))),
+                            );
                             for (const result of results) {
                                 if (result.status === "rejected") handleError(this.logger, result.reason, "用户消息前置处理");
                             }

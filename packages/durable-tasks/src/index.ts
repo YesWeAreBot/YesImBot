@@ -147,9 +147,10 @@ export function apply(ctx: Context, config: Config) {
         !task.watchKey ||
         routes.some((r) => originMatches(r, task) && (task.replyUser ? canReply(r) && replyKey(r) === task.watchKey : routeKey(r) === task.watchKey));
     if (routes.length)
-        ctx.on("yesimbot/before-user-stimulus", async (session) => {
+        ctx.on("yesimbot/before-user-stimulus", async (session, observedAt) => {
             if (!allowed(session) || session.isDirect || !session.userId || session.userId === session.selfId || session.author?.isBot || !session.messageId)
                 return;
+            const ingressAt = typeof observedAt === "number" && Number.isFinite(observedAt) ? observedAt : Date.now();
             for (const r of routes) {
                 if (
                     session.platform !== r.platform ||
@@ -159,9 +160,9 @@ export function apply(ctx: Context, config: Config) {
                 )
                     continue;
                 if (!allowed(session)) return;
-                await tracked(store.signal(routeKey(r), session.userId, Date.now()));
+                await tracked(store.signal(routeKey(r), session.userId, ingressAt));
                 if (allowed(session) && canReply(r) && session.quote?.user?.id === session.selfId && session.quote.id)
-                    await tracked(store.signalReply(replyKey(r), session.userId, session.quote.id, Date.now()));
+                    await tracked(store.signalReply(replyKey(r), session.userId, session.quote.id, ingressAt));
             }
         });
     const createWorker = () =>

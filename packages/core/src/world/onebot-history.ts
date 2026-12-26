@@ -41,6 +41,8 @@ export function backfillFailureReason(error: unknown): string {
         case "OneBot 历史查询超时":
         case "OneBot 历史响应未返回消息列表":
             return error.message;
+        default:
+            break;
     }
     if (error.name === "AbortError") return "请求已取消";
     if (error.name === "TimeoutError") return "请求超时";
@@ -181,17 +183,23 @@ export class OneBotHistoryBackfill {
     private async syncPage(target: Target, source: BackfillSource, messageId?: string, signal?: AbortSignal): Promise<BackfillResult> {
         const { session, channelId } = target;
         const scope = { platform: "onebot", channelId };
-        await this.world.l2_manager.waitForHistoryClear(scope);
-        const generation = this.world.l2_manager.getHistoryGeneration(scope);
+        let generation: number;
+        let clearedAt: number | undefined;
+        for (;;) {
+            signal?.throwIfAborted();
+            const before = this.world.l2_manager.getHistoryGeneration(scope);
+            await this.world.l2_manager.waitForHistoryClear(scope);
+            generation = this.world.l2_manager.getHistoryGeneration(scope);
+            clearedAt = this.world.l2_manager.getLastHistoryClearAt?.(scope);
+            if (generation === before) break;
+        }
         if (target.generation !== generation) {
             target.generation = generation;
-            const clearAt = this.world.l2_manager.getLastHistoryClearAt?.(scope);
-            const resetFloor = (Math.floor((clearAt ?? Date.now()) / 1000) + 1) * 1000;
+            const resetFloor = (Math.floor((clearedAt ?? Date.now()) / 1000) + 1) * 1000;
             target.floor = Math.max(target.floor, resetFloor);
         }
         const initial = (await target.initial) ?? (await firstObservation(this.ctx.database, session.selfId, channelId, target.floor));
         const floors = await readFloors(this.ctx.database, channelId, !!session.isDirect);
-        const clearedAt = this.world.l2_manager.getLastHistoryClearAt?.(scope);
         const clear = Math.max(floors.clear, clearedAt !== undefined ? (Math.floor(clearedAt / 1000) + 1) * 1000 : generation ? target.floor : 0);
         const floor = Math.max(initial, clear, floors.expired);
         const assertCurrent = () => {

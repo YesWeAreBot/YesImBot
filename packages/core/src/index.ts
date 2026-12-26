@@ -74,11 +74,15 @@ export default class YesImBot extends Service<Config> {
 
         let version = config.version;
         const hasLegacyV1Field = Object.hasOwn(config, "modelService");
+        const hasLegacyTypeSafeField = Object.hasOwn(config, "typesafe");
 
         if (!version) {
             if (hasLegacyV1Field) {
                 ctx.logger.info("检测到 v1 版本配置，将尝试迁移");
                 version = "1.0.0";
+            } else if (hasLegacyTypeSafeField) {
+                ctx.logger.info("检测到旧版 TypeSafe 配置，将尝试迁移至 System One");
+                version = "2.0.1";
             } else {
                 ctx.logger.info("未找到版本号，将视为最新版本配置");
                 version = CONFIG_VERSION;

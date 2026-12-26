@@ -23,7 +23,7 @@ import { SummaryWorker, summaryResponseText, type SummaryModel, type WorkerConfi
 declare module "koishi" {
     interface Events {
         "yesimbot/filter-recalled-memory": (session: Session, state: any) => void | Promise<void>;
-        "yesimbot/before-user-stimulus": (session: Session) => void | Promise<void>;
+        "yesimbot/before-user-stimulus": (session: Session, observedAt?: number) => void | Promise<void>;
     }
 }
 
