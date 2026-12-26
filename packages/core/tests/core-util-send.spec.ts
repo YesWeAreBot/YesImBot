@@ -765,3 +765,40 @@ it.each([
         vi.useRealTimers();
     }
 });
+
+it("resolves only listed same-account OneBot destinations and rejects revoked targets", async () => {
+    const { tool, session, bot, ctx } = setup();
+    ctx.filter = () => true;
+    bot.platform = session.platform = "onebot";
+    session.channelId = session.guildId = "111";
+    bot.internal = {
+        _get: vi.fn(async () => [
+            { user_id: 33, group_id: 222, nickname: "Miaow" },
+            { user_id: 44, group_id: 333, nickname: "Miaow" },
+        ]),
+    };
+    ctx.yesimbot.world = { config: { allowedChannels: ["111", "222"].map((id) => ({ platform: "onebot", type: "guild", id })) } };
+    tool.config.destinationGrants = ["222", "333"].map((id) => ({
+        sourcePlatform: "onebot",
+        sourceSelfId: "bot",
+        sourceChannelId: "111",
+        sourceGuildId: "111",
+        sourceDirect: false,
+        platform: "onebot",
+        selfId: "bot",
+        channelId: id,
+        guildId: id,
+        direct: false,
+    }));
+    const run = (args = {}) => tool.groupDestinations({ session, ...args } as any);
+    expect(await run()).toMatchObject({ result: { targets: [{ target: "onebot:222", can_lookup: false }] } });
+    expect((await run({ group_id: "222", query: "miaow" })).status).toBe("error");
+    tool.config.groupMemberLookup = true;
+    expect((await run({ group_id: "333", query: "miaow" })).status).toBe("error");
+    expect(bot.internal._get).not.toHaveBeenCalled();
+    expect(await run({ group_id: "222", query: "miaow" })).toMatchObject({ result: { matches: [{ user_id: "33" }] } });
+    expect(await (tool as any).determineTarget(session, "onebot:222")).toMatchObject({ guild: { id: "222" } });
+    ctx.yesimbot.world.config.allowedChannels.pop();
+    await expect((tool as any).determineTarget(session, "onebot:222")).rejects.toThrow();
+    expect((await run()).status).toBe("error");
+});

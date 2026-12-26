@@ -5,6 +5,7 @@ import type { AssetService } from "../asset";
 import { replyTurnSignal } from "../contracts/reply-turn";
 import { TableName } from "../shared/constants";
 import type { HistoryConfig } from "./config";
+import { firstObservation, readFloors } from "./history-floor";
 import { normalizeOneBotMessageContent } from "./onebot-faces";
 import type { WorldStateService } from "./service";
 
@@ -14,6 +15,7 @@ type NativeMessage = Parameters<typeof OneBot.adaptMessage>[1] & { target_id?: s
 interface Target {
     session: Session;
     channelId: string;
+    initial: Promise<number | undefined>;
     floor: number;
     generation: number;
     task?: Promise<BackfillResult>;
@@ -21,7 +23,10 @@ interface Target {
 
 export interface BackfillResult {
     fetched: number;
+    duplicates: number;
+    failureStages: Record<string, number>;
     stored: number;
+    skipReasons: Record<string, number>;
     skipped: number;
     failed: number;
     messageIds: string[];
@@ -85,12 +90,12 @@ export class OneBotHistoryBackfill {
             return;
         }
         if (this.targets.size >= MAX_TARGETS) return;
-        // An explicit clear must not be undone by platform history, including
-        // after restart. Only fill gaps after observing this target this run.
+        // Persist the first safe boundary once per account and channel, not per process.
         const generation = this.world.l2_manager.getHistoryGeneration({ platform: "onebot", channelId });
         // OneBot timestamps cannot order messages within the reset second.
         const floor = (Math.floor(Date.now() / 1000) + (generation > 0 ? 1 : 0)) * 1000;
-        this.targets.set(key, { session, channelId, floor, generation });
+        const initial = firstObservation(this.ctx.database, session.selfId, channelId, floor).catch(() => undefined);
+        this.targets.set(key, { session, channelId, initial, floor, generation });
     }
 
     async refresh(session: Session, messageId?: string, source: BackfillSource = "onebot-tool", signal = replyTurnSignal()): Promise<BackfillResult> {
@@ -167,6 +172,11 @@ export class OneBotHistoryBackfill {
             const resetFloor = (Math.floor((clearAt ?? Date.now()) / 1000) + 1) * 1000;
             target.floor = Math.max(target.floor, resetFloor);
         }
+        const initial = (await target.initial) ?? (await firstObservation(this.ctx.database, session.selfId, channelId, target.floor));
+        const floors = await readFloors(this.ctx.database, channelId, !!session.isDirect);
+        const clearedAt = this.world.l2_manager.getLastHistoryClearAt?.(scope);
+        const clear = Math.max(floors.clear, clearedAt !== undefined ? (Math.floor(clearedAt / 1000) + 1) * 1000 : generation ? target.floor : 0);
+        const floor = Math.max(initial, clear, floors.expired);
         const assertCurrent = () => {
             signal?.throwIfAborted();
             if (!this.allowed(session) || session.channelId !== channelId || this.world.l2_manager.getHistoryGeneration(scope) !== generation)
@@ -191,6 +201,7 @@ export class OneBotHistoryBackfill {
             return response;
         };
         const native: NativeMessage[] = [];
+        const pageIds = new Set<string>();
         if (messageId !== undefined) {
             native.push(await request("get_msg", { message_id: Number(messageId) }));
         } else {
@@ -213,40 +224,74 @@ export class OneBotHistoryBackfill {
                 }
                 const batch = messages.slice(0, PAGE_SIZE);
                 native.push(...batch);
-                if (batch.length < PAGE_SIZE) break;
+                const prior = pageIds.size;
+                for (const row of batch) if (belongsToTarget(row, session, channelId)) pageIds.add(String(row.message_id));
+                if (pageIds.size === prior || batch.length < PAGE_SIZE) break;
                 const oldest = batch
                     .filter((row) => belongsToTarget(row, session, channelId))
                     .sort((a, b) => a.time - b.time || Number(a.message_seq) - Number(b.message_seq))[0];
-                if (!oldest || oldest.time * 1000 < target.floor) break;
+                if (!oldest || oldest.time * 1000 < floor) break;
                 const snowluma = this.settings?.backend === "snowluma";
                 const cursor = snowluma ? oldest.message_id : oldest.message_seq;
                 if (!numericId(cursor) || cursors.has(String(cursor))) break;
                 cursors.add(String(cursor));
                 if (snowluma && !Number.isSafeInteger(Number(cursor))) break;
-                cursorParams = snowluma ? { message_id: Number(cursor), reverse_order: true } : { message_seq: String(cursor), reverseOrder: false };
+                cursorParams = snowluma
+                    ? { message_id: Number(cursor), reverse_order: true }
+                    : { message_seq: String(cursor), reverseOrder: !session.isDirect && (this.settings?.backend ?? "napcat") === "napcat" };
             }
             assertCurrent();
         }
-        const result: BackfillResult = { fetched: native.length, stored: 0, skipped: 0, failed: 0, messageIds: [] };
+        const result: BackfillResult = {
+            fetched: native.length,
+            skipReasons: {},
+            duplicates: 0,
+            failureStages: {},
+            stored: 0,
+            skipped: 0,
+            failed: 0,
+            messageIds: [],
+        };
+        const skip = (reason: string) => {
+            result.skipped++;
+            result.skipReasons[reason] = (result.skipReasons[reason] ?? 0) + 1;
+            return false;
+        };
         const rows = native
-            .filter(
-                (row) =>
-                    belongsToTarget(row, session, channelId) &&
-                    row.time * 1000 >= target.floor &&
-                    (messageId === undefined || String(row.message_id) === messageId),
-            )
+            .filter((row) => {
+                if (!belongsToTarget(row, session, channelId)) return skip("invalid_or_wrong_target");
+                if (messageId !== undefined && String(row.message_id) !== messageId) return skip("wrong_id");
+                const time = row.time * 1000;
+                if (time < clear) return skip("before_history_clear");
+                if (time < floors.expired) return skip("retention");
+                if (time < initial) return skip("before_first_observation");
+                return true;
+            })
             .sort((a, b) => a.time - b.time);
-        result.skipped = result.fetched - rows.length;
         if (!rows.length) return result;
         const known = await this.ctx.database.get(TableName.Messages, { ...scope, id: { $in: rows.map((row) => String(row.message_id)) } }, ["id"]);
         const seen = new Set(known.map((row) => row.id));
+        const attempted = new Set<string>();
+        const fail = (stage: string, error?: unknown) => {
+            result.failed++;
+            result.failureStages[stage] = (result.failureStages[stage] ?? 0) + 1;
+            if (result.failureStages[stage] === 1)
+                this.logger.debug(`OneBot 历史补录失败 · ${source} · ${stage} · ${error instanceof TypeError ? "TypeError" : "processing_error"}`);
+        };
         for (const row of rows) {
             assertCurrent();
             const id = String(row.message_id);
+            if (attempted.has(id)) {
+                result.duplicates++;
+                skip("duplicate_page");
+                continue;
+            }
+            attempted.add(id);
+            let stage = "decode";
             // Historical payloads cannot distinguish our protected command output
             // from ordinary bot replies. Live send receipts retain this metadata.
             if (seen.has(id) || String(row.sender.user_id) === session.selfId) {
-                result.skipped++;
+                skip(seen.has(id) ? "already_exists" : "self_message");
                 continue;
             }
             try {
@@ -266,19 +311,29 @@ export class OneBotHistoryBackfill {
                     message: { id, content: message.content },
                     timestamp: row.time * 1000,
                 });
+                stage = "normalize";
                 const content = await normalizeOneBotMessageContent(event);
                 // Configuration command inputs are intentionally excluded by
                 // live capture too. Never reintroduce their arguments.
-                const text = event.stripped.content;
+                stage = "command-filter";
+                // Detached Satori sessions may lack Koishi's stripped mixin. Never dispatch history through live middleware.
+                const text = event.stripped?.content ?? content.replace(/^(?:\s*<at\b[^>]*\/>\s*)+/i, "").trim();
+                const commandSession = event.stripped
+                    ? event
+                    : Object.create(event, {
+                          stripped: { value: { content: text, appel: false, hasAt: false, atSelf: false, prefix: null } },
+                      });
                 const argv = Argv.parse(text);
-                argv.session = event;
+                argv.session = commandSession;
                 const name = this.ctx.$commander.inferCommand(argv)?.name;
                 if (name === "conf" || name?.startsWith("conf.") || /(?:^|\s)[!/＃#.]*(?:yib\.)?conf(?:[.\s]|$)/i.test(text)) {
-                    result.skipped++;
+                    skip("protected_command");
                     continue;
                 }
+                stage = "asset";
                 const transformed = await this.asset.transform(content, { session: event });
                 assertCurrent();
+                stage = "record";
                 const outcome = await this.world.recordMessage(
                     {
                         ...scope,
@@ -296,12 +351,11 @@ export class OneBotHistoryBackfill {
                     result.stored++;
                     result.messageIds.push(id);
                     seen.add(id);
-                } else if (outcome === "duplicate") result.skipped++;
-                else result.failed++;
+                } else if (outcome === "duplicate") skip("already_exists");
+                else fail("record");
             } catch (error) {
                 assertCurrent();
-                result.failed++;
-                this.logger.debug(`OneBot 历史消息补录失败 · ${channelId} · 消息 ${id} · ${error.name ?? "未知错误"}`);
+                fail(stage, error);
             }
         }
         return result;

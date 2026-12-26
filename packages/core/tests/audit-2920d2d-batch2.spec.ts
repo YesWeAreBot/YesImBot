@@ -312,12 +312,19 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
             }),
         };
         const get = vi.fn(async (): Promise<unknown> => ({ messages: [] }));
+        const floors = new Map();
         const manager = new OneBotHistoryBackfill(
             {
                 on: () => () => {},
                 filter: () => true,
                 setInterval: () => () => {},
-                database: { get: async (_table: string, query: { id: { $in: string[] } }) => query.id.$in.flatMap((id) => snapshot.get(id) ?? []) },
+                database: {
+                    create: async (_: string, row: any) => floors.set(row.id, row),
+                    get: async (table: string, q: any) => {
+                        const store = table === "worldstate.history_floors" ? floors : snapshot;
+                        return (q.id.$in ?? [q.id]).flatMap((id: string) => store.get(id) ?? []);
+                    },
+                },
                 $commander: { inferCommand: vi.fn() },
             } as any,
             { enabled: true, intervalSeconds: 60 },

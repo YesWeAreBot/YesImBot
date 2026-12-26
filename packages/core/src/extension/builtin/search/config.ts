@@ -9,6 +9,7 @@ const EngineBase = Schema.object({
         Schema.const("brave").description("Brave Search"),
         Schema.const("exa").description("Exa"),
         Schema.const("firecrawl").description("Firecrawl"),
+        Schema.const("zhipu").description("智谱 Web Search"),
         Schema.const("searxng").description("SearXNG"),
         Schema.const("deepseek").description("DeepSeek"),
         Schema.const("anthropic").description("Anthropic"),
@@ -48,6 +49,11 @@ export const EngineConfigSchema: Schema<EngineConfig> = Schema.intersect([
             backend: Schema.const("firecrawl").required(),
             apiKey: Schema.string().role("secret").required().description("Firecrawl API Key"),
             endpoint: Schema.string().role("link").default("https://api.firecrawl.dev/v2").description("API 根地址，包含版本段"),
+        }),
+        Schema.object({
+            backend: Schema.const("zhipu").required(),
+            providerName: Schema.string().required().description("复用智谱提供商的名称（官方 search_std，按次计费）"),
+            endpoint: Schema.const("https://open.bigmodel.cn/api/paas/v4/web_search").default("https://open.bigmodel.cn/api/paas/v4/web_search").hidden(),
         }),
         Schema.object({
             backend: Schema.const("searxng").required(),

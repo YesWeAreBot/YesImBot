@@ -69,7 +69,7 @@ export function apply(ctx: Context, config: Config) {
     const tool = {
         name: "onebot_contacts",
         description:
-            "读取 OneBot 好友、群成员或机器人已加入的群缓存。首次查询会完整拉取到数据库，但只返回摘要或至多 20 条；后续仅在管理员要求刷新时更新。mode=count 查看数量，mode=lookup 按 user_id 精确查找，mode=page 分页，mode=search 用 query 模糊匹配 UID/昵称/群名；不能通过模型工具一次返回全量。好友按机器人账号隔离，同平台的群名单按群号共享。群聊只能查询当前群成员；好友、群列表和跨群查询仅限管理员私聊。",
+            "读取 OneBot 好友、群成员或机器人已加入的群缓存。首次查询会完整拉取到数据库，但只返回摘要或至多 20 条；后续仅在管理员要求刷新时更新。mode=count 查看数量，mode=lookup 按 user_id 精确查找，mode=page 分页，mode=search 用 query 模糊匹配 UID/昵称/群名；不能通过模型工具一次返回全量。好友按机器人账号隔离，同平台的群名单按群号共享。本工具在群内只查当前群成员；全局通讯录限管理员私聊。白名单跨群目标和定向查人请另用 group_destinations。",
         parameters: Schema.object({
             kind: Schema.union([Schema.const("friends"), Schema.const("members"), Schema.const("groups")])
                 .required()

@@ -13,6 +13,7 @@ const draftTool = "use_reply_draft";
 const send = (message: string) => ({ function: "send_message", params: { message } });
 type Action = { function: string; params: Record<string, unknown> };
 type Scenario = {
+    after?: "ok" | "unknown" | "missing";
     mode?: "off" | "full" | "reference";
     protocol?: "json" | "stream" | "native" | "fallback";
     reply: (id: string, attempt: number) => Action[];
@@ -25,7 +26,7 @@ type Scenario = {
     more?: boolean | "always";
 };
 
-async function run({ mode = "full", protocol = "json", reply, revoke, conflict, filtered, partial, room = "room", text = original, more }: Scenario) {
+async function run({ after, mode = "full", protocol = "json", reply, revoke, conflict, filtered, partial, room = "room", text = original, more }: Scenario) {
     const native = protocol === "native" || protocol === "fallback";
     const ctx = stubCtx({});
     const logging = loggingStub();
@@ -47,6 +48,12 @@ async function run({ mode = "full", protocol = "json", reply, revoke, conflict, 
         { name: "lookup", description: "lookup", readOnly: true, parameters: Schema.object({}) },
         { name: "send_message", description: "send", parameters: Schema.object({ message: Schema.string().required() }) },
     ];
+    if (after)
+        tools.push({
+            name: "reaction_create",
+            description: "react",
+            parameters: Schema.object({ message_id: Schema.string(), emoji_id: Schema.number() }),
+        } as any);
     if (conflict) tools.push({ name: draftTool, description: "third party", parameters: Schema.object({}) });
     let revoked = false;
     let builds = 0;
@@ -60,7 +67,7 @@ async function run({ mode = "full", protocol = "json", reply, revoke, conflict, 
             nativeToolCorrectionRetries: 1,
             streamAction: protocol === "stream",
             newMessageStrategy: "immediate",
-            busyFollowUp: { beforeSendRefresh: true, draftMode: mode },
+            busyFollowUp: { afterSendRefresh: !!after, beforeSendRefresh: !after, draftMode: mode },
         } as any,
         {
             prompt,
@@ -101,6 +108,19 @@ async function run({ mode = "full", protocol = "json", reply, revoke, conflict, 
                     calls.push({ function: name, params });
                     if (partial && name === "send_message")
                         return { status: "error", metadata: { delivery: { messageIds: ["part1"], sentMessages: 1, totalMessages: 2 } } };
+                    if (after && after !== "missing" && name === "send_message")
+                        return {
+                            status: "success",
+                            metadata: {
+                                delivery: {
+                                    messageIds: ["one", "two"],
+                                    sentMessages: 2,
+                                    totalMessages: 2,
+                                    inFlight: false,
+                                    deliveryUnknown: after === "unknown",
+                                },
+                            },
+                        };
                     return { status: "success" };
                 },
             } as any,
@@ -345,4 +365,53 @@ it("rejects a foreign reference with overlapping turns", async () => {
     expect(two.requests[1]).toContain("private-B");
     expect(two.calls).toEqual([lookup]);
     expect(two.valid).toEqual([true, false]);
+});
+
+for (const protocol of ["json", "native", "stream", "fallback"] as const) {
+    it(`continues once after confirmed local delivery in ${protocol}`, async () => {
+        const f = await run({ protocol, after: "ok", reply: () => [send("new answer")] });
+        expect(f.requests).toHaveLength(2);
+        expect(f.requests[1]).toContain("<after_send_refresh>");
+        expect(f.requests[1]).toContain("body-late");
+        expect(f.requests[1]).not.toContain("<reply_draft>");
+        expect(f.calls.map((x) => x.function)).toEqual(["lookup", "send_message", "send_message"]);
+        expect(f.calls.at(-1)?.params.message).toBe("new answer");
+        expect(f.read.flat()).toContain("late");
+    });
+}
+it.each(["unknown", "missing"] as const)("does not continue when delivery is %s", async (after) => {
+    const f = await run({ after, reply: () => [send("unexpected")] });
+    expect(f.requests).toHaveLength(1);
+    expect(f.read.flat()).not.toContain("late");
+});
+it("rejects the entire follow-up plan if it repeats an already delivered segment", async () => {
+    const f = await run({ after: "ok", reply: () => [lookup, send("UNSENT_FIRST")] });
+    expect(f.requests).toHaveLength(2);
+    expect(f.calls.map((x) => x.function)).toEqual(["lookup", "send_message"]);
+    expect(f.read.flat()).not.toContain("late");
+});
+
+for (const protocol of ["native", "json"] as const) {
+    it(`confines the last decision to a visible reaction in ${protocol}`, async () => {
+        const f = await run({ protocol, after: "ok", reply: () => [{ function: "reaction_create", params: { message_id: "late", emoji_id: 76 } }] });
+        expect(f.calls.map((x) => x.function)).toEqual(["lookup", "send_message", "reaction_create"]);
+        expect(f.read.flat()).toContain("late");
+        expect(f.requests).toHaveLength(2);
+    });
+}
+it.each(["foreign", "target", "lookup", "repeat"])("rejects %s after confirmed delivery", async (kind) => {
+    const f = await run({
+        after: "ok",
+        reply: () => [
+            kind === "foreign"
+                ? { function: "reaction_create", params: { message_id: "foreign", emoji_id: 76 } }
+                : kind === "target"
+                  ? { function: "send_message", params: { target: "other", message: "no" } }
+                  : kind === "lookup"
+                    ? lookup
+                    : send("UNSENT_FIRST"),
+        ],
+    });
+    expect(f.calls.map((x) => x.function)).toEqual(["lookup", "send_message"]);
+    expect(f.read.flat()).not.toContain("late");
 });

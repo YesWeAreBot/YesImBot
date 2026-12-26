@@ -1,4 +1,4 @@
-export type BackendName = "tavily" | "brave" | "exa" | "firecrawl" | "searxng" | "deepseek" | "anthropic" | "openai";
+export type BackendName = "zhipu" | "tavily" | "brave" | "exa" | "firecrawl" | "searxng" | "deepseek" | "anthropic" | "openai";
 
 export type SearchDepth = "basic" | "advanced" | "fast" | "ultra-fast";
 export type BraveSafesearch = "off" | "moderate" | "strict";
@@ -82,7 +82,13 @@ export interface OpenaiEngineConfig extends EngineBaseConfig {
     blockedDomains: string[];
 }
 
+export interface ZhipuEngineConfig extends EngineBaseConfig {
+    backend: "zhipu";
+    providerName: string;
+    endpoint: "https://open.bigmodel.cn/api/paas/v4/web_search";
+}
 export type EngineConfig =
+    | ZhipuEngineConfig
     | TavilyEngineConfig
     | BraveEngineConfig
     | ExaEngineConfig

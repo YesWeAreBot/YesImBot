@@ -11,12 +11,13 @@ import type { MessageData } from "./types";
 const CONVERSATION_STATE = "worldstate.conversation_state";
 
 export interface FollowUpState {
+    attentionOnly?: boolean;
     userIds: string[];
     expiresAt: number;
 }
 
 export interface ConversationStateInput {
-    followUp?: { userIds: string[]; durationSeconds: number };
+    followUp?: { userIds: string[]; durationSeconds: number; attentionOnly?: boolean };
     topic?: string;
     openIssues?: string[];
     sourceMessageIds: string[];
@@ -172,10 +173,11 @@ function validateInput(input: ConversationStateInput) {
     if ((topic.trim() || openIssues.length || input.followUp) && !ids.length) throw new Error("非空工作状态需要 1–10 个已验证来源消息 ID");
     let followUp: FollowUpState | undefined;
     if (input.followUp !== undefined) {
-        const { userIds, durationSeconds } = input.followUp;
+        const { userIds, durationSeconds, attentionOnly } = input.followUp;
+        if (attentionOnly !== undefined && typeof attentionOnly !== "boolean") throw new Error("等待关注标记无效");
         validateRecipients(userIds);
         if (!Number.isFinite(durationSeconds) || durationSeconds < 1 || durationSeconds > 86400) throw new Error("等待时长须为 1–86400 秒");
-        followUp = { userIds: [...userIds], expiresAt: Date.now() + durationSeconds * 1000 };
+        followUp = { ...(attentionOnly ? { attentionOnly: true } : {}), userIds: [...userIds], expiresAt: Date.now() + durationSeconds * 1000 };
     }
     return { topic, openIssues: [...openIssues], sourceMessageIds: [...ids], ...(followUp ? { followUp } : {}) };
 }
@@ -258,6 +260,7 @@ export class ConversationStateManager {
                     validateRecipients(state.followUp.userIds);
                     if (
                         !state.sourceMessageIds.length ||
+                        (state.followUp.attentionOnly !== undefined && typeof state.followUp.attentionOnly !== "boolean") ||
                         !Number.isFinite(state.followUp.expiresAt) ||
                         state.followUp.expiresAt <= Date.parse(state.updatedAt) ||
                         state.followUp.expiresAt > Date.parse(state.updatedAt) + 86400_000
@@ -292,7 +295,7 @@ export class ConversationStateManager {
         if (state.followUp) {
             const expiresAt = Math.min(state.followUp.expiresAt, Date.parse(state.updatedAt) + maxFollowUpDurationSeconds * 1000);
             if (Date.now() >= expiresAt) delete state.followUp;
-            else state.followUp = { userIds: [...state.followUp.userIds], expiresAt };
+            else state.followUp = { ...state.followUp, userIds: [...state.followUp.userIds], expiresAt };
         }
         return { state, unknown: !state.topic.trim() && !state.openIssues.length && !state.followUp };
     }
@@ -331,7 +334,7 @@ export class ConversationStateManager {
             const now = new Date().toISOString();
             const payload: StatePayload = {
                 ...fields,
-                ...(fields.followUp ? { followUp: { userIds: fields.followUp.userIds, expiresAt: Date.parse(now) + durationSeconds! * 1000 } } : {}),
+                ...(fields.followUp ? { followUp: { ...fields.followUp, expiresAt: Date.parse(now) + durationSeconds! * 1000 } } : {}),
                 scope,
                 sourceFingerprints,
                 sourceOldestAt,

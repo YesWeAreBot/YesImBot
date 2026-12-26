@@ -89,3 +89,8 @@ it.each([true, false])("revalidates only continuation-dependent scheduled work (
         vi.useRealTimers();
     }
 });
+
+it("never promotes attention to a trigger or willingness gain", () => {
+    const attention = { ...state, state: { ...state.state, followUp: { ...state.state.followUp, attentionOnly: true } } };
+    for (const mode of ["trigger", "willingness"] as const) expect(matchContinuation(session, { ...config, mode }, attention, 2000)).toBeUndefined();
+});

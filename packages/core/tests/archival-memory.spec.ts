@@ -60,12 +60,18 @@ async function fixture(allowsAutomatic?: (target: { platform: string; channelId:
     let chat = defaultChat;
     let beforeCreate = noop;
     let beforeGet = noopWithTable;
+    const floors = new Map();
     const database = {
+        upsert: async (table: string, [row]: any[]) => {
+            expect(table).toBe("worldstate.history_floors");
+            floors.set(row.id, row);
+        },
         eval: async (table: string, _expression: unknown, query: any) => {
             const selected = rows.get(table)!.filter((row) => matches(row, query));
             return table === TableName.Messages ? selected.length : Math.max(0, ...selected.map((row) => row.sourceMessageCount ?? 0));
         },
         get: async (table: string, query: any) => {
+            if (table === "worldstate.history_floors") return [floors.get(query.id)].filter(Boolean);
             queries.push({ table, query });
             const snapshot = rows
                 .get(table)!

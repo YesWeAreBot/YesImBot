@@ -16,7 +16,7 @@ function message(id: number, content: string, extra: Record<string, unknown> = {
     };
 }
 
-function setup() {
+function setup(floors = new Map<string, any>()) {
     let tick!: () => Promise<void>;
     let generation = 0;
     const snapshot = new Map<string, any>();
@@ -27,7 +27,17 @@ function setup() {
             tick = callback;
             return () => {};
         }),
-        database: { get: async (_table: string, query: { id: { $in: string[] } }) => query.id.$in.flatMap((id) => snapshot.get(id) ?? []) },
+        database: {
+            create: async (_table: string, row: any) => {
+                if (floors.has(row.id)) throw new Error("duplicate");
+                floors.set(row.id, row);
+                return row;
+            },
+            get: async (table: string, query: any) => {
+                const data = table === "worldstate.history_floors" ? floors : snapshot;
+                return (query.id.$in ?? [query.id]).flatMap((id: string) => (data.has(id) ? [data.get(id)] : []));
+            },
+        },
         $commander: { inferCommand: vi.fn() },
     };
     const world = {
@@ -120,7 +130,7 @@ it("uses bounded NapCat pagination and de-duplicates the overlapping boundary", 
     });
     f.get.mockResolvedValueOnce({ messages: [message(1, "overlap"), message(100, "missing")] });
     expect(await f.manager.refresh(f.session)).toMatchObject({ fetched: 32, stored: 31, skipped: 1, failed: 0 });
-    expect(f.get).toHaveBeenNthCalledWith(2, "get_group_msg_history", { group_id: 123, count: 30, message_seq: "1", reverseOrder: false });
+    expect(f.get).toHaveBeenNthCalledWith(2, "get_group_msg_history", { group_id: 123, count: 30, message_seq: "1", reverseOrder: true });
     expect(f.snapshot.get("100")?.sender.discovery).toBe("onebot-tool");
     f.manager.stop();
 });
@@ -173,4 +183,35 @@ it("excludes the ambiguous second for a group first observed after a reset", asy
     f.get.mockResolvedValue({ messages: [message(1, "old", { group_id: 321, time: 10 }), message(2, "new", { group_id: 321, time: 11 })] });
     expect(await f.manager.refresh(session)).toMatchObject({ stored: 1, skipped: 1, messageIds: ["2"] });
     f.manager.stop();
+});
+
+it("handles detached sessions without stripped and excludes protected input", async () => {
+    const f = setup();
+    f.session.bot.session = ({ message }: any) => ({ platform: "onebot", content: message.content });
+    f.get.mockResolvedValueOnce({ messages: [message(111, "hello"), message(112, "/conf hidden")] });
+    expect(await f.manager.refresh(f.session)).toMatchObject({ stored: 1, skipped: 1, failed: 0 });
+    expect(f.snapshot.has("111")).toBe(true);
+});
+it("counts a repeated broken page once per id and stops on no progress", async () => {
+    const f = setup();
+    f.session.bot.session = () => {
+        throw new TypeError("synthetic");
+    };
+    f.get.mockResolvedValue({ messages: Array.from({ length: 30 }, (_, i) => message(i + 1, "hello", { message_seq: i + 1 })) });
+    expect(await f.manager.refresh(f.session)).toMatchObject({ fetched: 60, duplicates: 30, failed: 30, failureStages: { decode: 30 } });
+    expect(f.get).toHaveBeenCalledTimes(2);
+});
+
+it("keeps the original observation across restart but excludes pre-migration history", async () => {
+    const db = new Map();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(10500);
+    const a = setup(db);
+    await a.manager.refresh(a.session);
+    expect(db.size).toBe(1);
+    a.manager.stop();
+    clock.mockReturnValue(30000);
+    const b = setup(db);
+    b.get.mockResolvedValue({ messages: [message(1, "gap", { time: 20 }), message(2, "pre", { time: 9 })] });
+    expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 1, skipReasons: { before_first_observation: 1 } });
+    expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 0, skipReasons: { already_exists: 1, before_first_observation: 1 } });
 });

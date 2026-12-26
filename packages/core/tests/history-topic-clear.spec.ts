@@ -24,6 +24,9 @@ function setup() {
         logger,
         database: {
             get: async () => [],
+            upsert: async (table: string) => {
+                expect(table).toBe("worldstate.history_floors");
+            },
             remove: async (table: any, query: any) => {
                 removed.push({ table, query });
                 return { removed: 0 };

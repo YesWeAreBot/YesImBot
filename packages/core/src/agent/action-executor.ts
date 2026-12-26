@@ -29,6 +29,8 @@ export interface SegmentProgress {
 }
 
 export interface SendCheckpoint {
+    afterSendIds?: ReadonlySet<string>;
+    deliveredLocal?: string[];
     confirmed?: ReadonlySet<string>;
     pauseBetweenSegments?: (renderedIds?: readonly string[]) => boolean;
     beforeSend: (message: string, renderedIds?: readonly string[], progress?: SegmentProgress) => Promise<boolean>;
@@ -124,6 +126,21 @@ export class ActionExecutor {
         renderedIds?: readonly string[],
     ): Promise<ActionExecutionOutcome> {
         // Check the whole resolved plan before any other operation can run.
+        if (checkpoint?.afterSendIds && actions.length) {
+            const { function: name, params } = actions[0];
+            const allowed = name === "send_message" ? ["message", "inner_thoughts"] : ["message_id", "emoji_id", "inner_thoughts"];
+            if (
+                actions.length !== 1 ||
+                !params ||
+                Object.keys(params).some((key) => !allowed.includes(key)) ||
+                !(
+                    name === "send_message" ||
+                    (name === "reaction_create" && typeof params.message_id === "string" && checkpoint.afterSendIds.has(params.message_id))
+                )
+            ) {
+                return { replySent: false, retryRead: false, stop: true, failed: true };
+            }
+        }
         const confirmed = checkpoint?.confirmed;
         if (
             confirmed &&
@@ -150,6 +167,7 @@ export class ActionExecutor {
         for (const action of actions) {
             if (!action.function) continue;
             assertReplyTurn();
+            let localText: string | undefined;
             let segments: string[] | undefined;
             let pauseBetweenSegments: (() => boolean) | undefined;
             // Only the final local text send may be withheld. Never split a write plan or invent an action receipt.
@@ -163,6 +181,7 @@ export class ActionExecutor {
                     target_type == null &&
                     guild_id == null
                 ) {
+                    localText = message;
                     const refresh = await checkpoint.beforeSend(message, renderedIds);
                     assertReplyTurn();
                     if (refresh) {
@@ -201,6 +220,22 @@ export class ActionExecutor {
                 result.metadata?.intentionalSilence !== true &&
                 ((result.status === "success" && !paused) || result.metadata?.delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()))
             ) {
+                if (
+                    checkpoint &&
+                    localText &&
+                    result.status === "success" &&
+                    !paused &&
+                    delivery?.messageIds?.some((id: unknown) => typeof id === "string" && id.trim()) &&
+                    !delivery.inFlight &&
+                    !delivery.deliveryUnknown &&
+                    delivery.sentMessages === delivery.totalMessages &&
+                    delivery.sentMessages > 0
+                ) {
+                    checkpoint.deliveredLocal = localText
+                        .split("<sep/>")
+                        .map((s) => s.trim())
+                        .filter(Boolean);
+                }
                 replySent = true;
                 onReplySent();
             }

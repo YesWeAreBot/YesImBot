@@ -9,6 +9,7 @@ import { createFirecrawlEngine } from "./firecrawl.js";
 import { createOpenaiEngine } from "./openai.js";
 import { createSearxngEngine } from "./searxng.js";
 import { createTavilyEngine } from "./tavily.js";
+import { createZhipuEngine } from "./zhipu.js";
 
 function createEngine(config: EngineConfig, pluginTimeout: number, ctx?: Context): SearchEngine {
     switch (config.backend) {
@@ -20,6 +21,8 @@ function createEngine(config: EngineConfig, pluginTimeout: number, ctx?: Context
             return createExaEngine(config, pluginTimeout);
         case "firecrawl":
             return createFirecrawlEngine(config, pluginTimeout);
+        case "zhipu":
+            return createZhipuEngine(config, pluginTimeout, ctx);
         case "searxng":
             return createSearxngEngine(config, pluginTimeout);
         case "deepseek":

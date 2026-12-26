@@ -3,6 +3,7 @@ import { Schema } from "koishi";
 import type { ModelDescriptor } from "../../../model";
 
 export interface CoreUtilConfig {
+    groupMemberLookup?: boolean;
     destinationGrants?: Array<{
         sourcePlatform: string;
         sourceSelfId: string;
@@ -31,6 +32,7 @@ export interface CoreUtilConfig {
 }
 
 export const CoreUtilConfigSchema: Schema<CoreUtilConfig> = Schema.object({
+    groupMemberLookup: Schema.boolean().default(false).description("允许在同一 OneBot 账号的显式白名单发送目标群按昵称或账号定向查人"),
     destinationGrants: Schema.array(
         Schema.object({
             sourcePlatform: Schema.string().required(),
