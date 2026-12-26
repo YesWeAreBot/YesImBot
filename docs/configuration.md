@@ -2,15 +2,15 @@
 
 打开 YesImBot 核心插件的配置页，先按用途选择大类，再展开需要调整的功能。收起功能组不会清除尚未保存的修改。开关、数字输入、模型选择、表格和模板编辑框均可直接操作；修改完成后使用控制台的保存操作。
 
-| 大类         | 可以调整什么                                                                                   | 配置文件字段                                                                                                                                                                                                                                                                                  |
-| ------------ | ---------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 模型与连接   | 提供商地址与密钥、模型能力、模型组、聊天及嵌入任务分配                                         | `providers`、`modelGroups`、`task`                                                                                                                                                                                                                                                            |
-| 对话与回复   | 响应频道、唤醒条件、新消息策略、回复暂停、发言意愿、参与保持、等待后续消息、接话判断、发送节奏 | `allowedChannels`、`prioritizeMentions`、`debounceMs`、`newMessageStrategy`、`deferredProcessingTime`、`replySuppression`、`base`、`attribute`、`interest`、`lifecycle`、`participation`、`continuation`、`typesafe`、`topics`、`extra.core_util.typing`、`extra.core_util.deliveryTimeoutMs` |
-| 记忆与上下文 | 是否记录机器人自己的消息、输入预算、近期完整轮次、核心记忆文件、语义检索和长期日记             | `ignoreSelfMessage`、`contextInputBudgetTokens`、`l1_memory`、`coreMemoryPath`、`l2_memory`、`l3_memory`                                                                                                                                                                                      |
-| 视觉与图片   | 视觉开关、附图数量与保留规则、辅助识图模型与超时、图片处理、图片占位符说明                     | `enableVision`、`allowedImageTypes`、`maxImagesInContext`、`imageLifecycleCount`、`imageFollowUpWindowSeconds`、`imageFollowUpMaxTurns`、`detail`、`extra.core_util.vision`、`image`、`multiModalSystemTemplate`                                                                              |
-| 角色与提示词 | 系统和用户模板、扩展注入占位符、模板渲染选项                                                   | `systemTemplate`、`userTemplate`、`injectionPlaceholder`、`maxRenderDepth`                                                                                                                                                                                                                    |
-| 工具与任务   | 原生工具调用、动作纠正、单轮执行次数、后台任务、超时与重试、扩展工具开关                       | `nativeToolCalling`、`nativeToolCorrectionRetries`、`streamAction`、`heartbeat`、`backgroundTools`、`advanced`、`extra` 中其余扩展设置                                                                                                                                                        |
-| 存储与维护   | 文件存储与下载、资源清理、历史保留、日志、错误上报、决策记录                                   | `storagePath`、`driver`、`assetEndpoint`、`maxFileSize`、`downloadTimeout`、`recoveryEnabled`、`autoClear`、`logLengthLimit`、`dataRetentionDays`、`cleanupIntervalSec`、`logging`、`errorReporting`、`decisionRecording`                                                                     |
+| 大类         | 可以调整什么                                                                                   | 配置文件字段                                                                                                                                                                                                                                                                                   |
+| ------------ | ---------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 模型与连接   | 提供商地址与密钥、模型能力、模型组、聊天及嵌入任务分配                                         | `providers`、`modelGroups`、`task`、`dynamicContext`                                                                                                                                                                                                                                           |
+| 对话与回复   | 响应频道、唤醒条件、新消息策略、回复暂停、发言意愿、参与保持、等待后续消息、接话判断、发送节奏 | `allowedChannels`、`prioritizeMentions`、`debounceMs`、`newMessageStrategy`、`deferredProcessingTime`、`replySuppression`、`base`、`attribute`、`interest`、`lifecycle`、`participation`、`continuation`、`systemOne`、`topics`、`extra.core_util.typing`、`extra.core_util.deliveryTimeoutMs` |
+| 记忆与上下文 | 是否记录机器人自己的消息、输入预算、近期完整轮次、核心记忆文件、语义检索和长期日记             | `ignoreSelfMessage`、`contextInputBudgetTokens`、`l1_memory`、`coreMemoryPath`、`l2_memory`、`l3_memory`                                                                                                                                                                                       |
+| 视觉与图片   | 视觉开关、附图数量与保留规则、辅助识图模型与超时、图片处理、图片占位符说明                     | `enableVision`、`allowedImageTypes`、`maxImagesInContext`、`imageLifecycleCount`、`imageFollowUpWindowSeconds`、`imageFollowUpMaxTurns`、`detail`、`extra.core_util.vision`、`image`、`multiModalSystemTemplate`                                                                               |
+| 角色与提示词 | 系统和用户模板、扩展注入占位符、模板渲染选项                                                   | `systemTemplate`、`userTemplate`、`injectionPlaceholder`、`maxRenderDepth`                                                                                                                                                                                                                     |
+| 工具与任务   | 原生工具调用、动作纠正、单轮执行次数、后台任务、超时与重试、扩展工具开关                       | `nativeToolCalling`、`nativeToolCorrectionRetries`、`streamAction`、`heartbeat`、`backgroundTools`、`advanced`、`extra` 中其余扩展设置                                                                                                                                                         |
+| 存储与维护   | 文件存储与下载、资源清理、历史保留、日志、错误上报、决策记录                                   | `storagePath`、`driver`、`assetEndpoint`、`maxFileSize`、`downloadTimeout`、`recoveryEnabled`、`autoClear`、`logLengthLimit`、`dataRetentionDays`、`cleanupIntervalSec`、`logging`、`errorReporting`、`decisionRecording`                                                                      |
 
 ## 图片设置
 
@@ -60,3 +60,12 @@
 两种会话模式都会过滤已知凭据、认证头和 Cookie。遮盖标识后，对话正文仍可能包含个人信息。选择模式前请确认上报地址和接收方。启用本地调试日志时，对应错误记录也会附上按所选模式处理过的会话诊断。
 
 每个插件实例最多保留 30 分钟、2,048 条或 8 MiB 的近期记录。单次模型 HTTP 请求或响应最多收集 2 MiB，超限、异常中断或未读完时会在报告中标明。清理会话历史会同时丢弃内存中对应的诊断记录。
+
+## 缓存友好的动态上下文管理（实验）
+
+在「模型与连接」下打开总开关，添加并启用具体的提供商和模型组合。列表默认为空。轮询和故障转移按实际使用的组合判断，重复行会停用该组合。关闭总开关会保留配置。修改提供商后请重载插件刷新选项。
+
+仅主对话携带原生工具时使用，需在「工具与任务」开启原生工具调用。两种实验请求均为非流式。
+
+- DeepSeek 的 `deepseek-flash` 使用 Responses API。填写需要延迟加载的工具名，留空时沿用普通请求。发送和静默工具始终保留。
+- Google 的 Gemini 4 使用 Interactions API。Google 会保存交互，插件只在本轮回复内续接。首次工具执行后可追加固定系统指令，留空时仅更新工具。

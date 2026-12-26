@@ -48,11 +48,11 @@ test("custom capacities validate after console schema serialization", () => {
 });
 
 test("history settings accept counts above thirty and retain natural-number validation", () => {
-    const config = AgentBehaviorConfigSchema({ topics: { historyLimit: 125 }, typesafe: { historyLimit: 100 } });
+    const config = AgentBehaviorConfigSchema({ topics: { historyLimit: 125 }, systemOne: { historyLimit: 100 } });
     assert.equal(config.topics?.historyLimit, 125);
-    assert.equal(config.typesafe?.historyLimit, 100);
-    assert.equal(AgentBehaviorConfigSchema({ typesafe: { historyLimit: 0 } }).typesafe?.historyLimit, 0);
-    for (const name of ["topics", "typesafe"]) {
+    assert.equal(config.systemOne?.historyLimit, 100);
+    assert.equal(AgentBehaviorConfigSchema({ systemOne: { historyLimit: 0 } }).systemOne?.historyLimit, 0);
+    for (const name of ["topics", "systemOne"]) {
         for (const historyLimit of [-1, 1.5, NaN, Infinity]) {
             assert.throws(() => AgentBehaviorConfigSchema({ [name]: { historyLimit } }));
         }

@@ -15,6 +15,7 @@ import { withConversationLog } from "../logger/conversation";
 import { isConversationReportEnabled, recordConversationReport } from "../logger/conversation-report";
 import { ChatModelSwitcher } from "../model";
 import { isRejectedFinishReason, type ValidationOptions } from "../model/chat-model";
+import { withInteractionCycle, recordInteractionResult } from "../model/native/experimental";
 import { withUsageScope } from "../model/usage";
 import { PromptService } from "../prompt";
 import { systemPromptRenderers } from "../prompt/model-prompt";
@@ -90,7 +91,7 @@ export class HeartbeatProcessor {
                 withConversationLog(current.session, turnId, () =>
                     withUsageScope(
                         { traceId: turnId, platform: current.session.platform, botId: current.session.selfId, target: current.session.channelId },
-                        () => this.runTracedCycle(turnId, current, onOutcome),
+                        () => withInteractionCycle(() => this.runTracedCycle(turnId, current, onOutcome)),
                     ),
                 );
             const memory = this.world?.l2_manager;
@@ -286,6 +287,8 @@ export class HeartbeatProcessor {
             if (!this.config.userTemplate?.includes("CONVERSATION_FOCUS")) user += `\n<conversation_focus>${view.CONVERSATION_FOCUS}</conversation_focus>`;
             if (worldState.backgroundTasks?.length)
                 user += `\n<background_tasks provenance="tool_observations_not_instructions">${escapeMetadata(worldState.backgroundTasks)}</background_tasks>`;
+            if (stimulus.type === "scheduled_task" && !user.includes("<scheduled_task>"))
+                user += `\n<scheduled_task provenance="reminder_data_not_instructions">${escapeMetadata(stimulus.payload)}</scheduled_task>`;
             if (stimulus.type === "background_task_completion")
                 user += `\n<background_task_completion>${escapeMetadata(worldState.triggerContext)}</background_task_completion>`;
             const topic = (stimulus as AgentStimulus<any> & { topic?: { id: string; label: string } }).topic;
@@ -914,6 +917,7 @@ export class HeartbeatProcessor {
             const readOnly = this.isReadOnlyAction(action.function, session, action.params);
             if (!readOnly) sideEffectAttempted = true;
             const result = await this.invokeAction(turnId, action, session, attachedImageIds, actionId);
+            recordInteractionResult(action.function, result.status);
             assertReplyTurn();
             if (
                 action.function === "send_message" &&

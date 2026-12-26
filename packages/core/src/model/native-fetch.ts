@@ -51,6 +51,8 @@ export function createNativeFetch(config: ProviderConfig, transport: typeof glob
                 if (!headers.has("anthropic-version")) headers.set("anthropic-version", "2023-06-01");
             }
             if ((init?.method ?? "GET") === "GET" && relative === "models") return transport(input, { ...init, headers, redirect: "error" });
+            if (protocol === "gemini-native" && relative === "decisions" && init?.method === "POST")
+                return transport(input, { ...init, headers, redirect: "error" });
             if (relative !== "chat/completions" && relative !== "embeddings") throw new Error("原生接入不支持此 API 路径");
             if (typeof init?.body !== "string") throw new Error("原生接入需要 JSON 请求体");
             const body: Json = JSON.parse(init.body);

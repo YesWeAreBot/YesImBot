@@ -18,7 +18,7 @@ export type ChannelDescriptor = {
 export interface ArousalConfig {
     /** 允许 Agent 响应的频道 */
     allowedChannels: ChannelDescriptor[];
-    /** 消息防抖时间 (毫秒)，防止短时间内对相同模式的重复响应 */
+    /** 合并连续消息的等待时间（毫秒），收到新的有效触发后重新计时，防止短时间内对相同模式的重复响应 */
     debounceMs: number;
     prioritizeMentions?: boolean;
 }
@@ -39,10 +39,10 @@ export const ArousalConfigSchema: Schema<ArousalConfig> = Schema.object({
     prioritizeMentions: Schema.boolean()
         .default(false)
         .description("明确 @ 机器人时直接触发回复判断后的调度，沿用处理新消息策略；当前会话存在回复抑制规则时不生效"),
-    debounceMs: Schema.number().default(1000).description("消息防抖时间 (毫秒)"),
+    debounceMs: Schema.number().default(1000).description("合并连续消息的等待时间（毫秒），收到新的有效触发后重新计时"),
 });
 
-export interface TypeSafeConfig {
+export interface SystemOneConfig {
     mode: "off" | "observe" | "adjust";
     evaluationModel: { providerName: string; modelId: string };
     timeoutMs: number;
@@ -66,7 +66,7 @@ export interface WillingnessConfig {
         durationSeconds: number;
         influence: number;
     };
-    typesafe?: TypeSafeConfig;
+    systemOne?: SystemOneConfig;
     base: {
         /** 收到普通文本消息的基础分。这是对话的基石 */
         text: Computed<number>;
@@ -93,7 +93,7 @@ export interface WillingnessConfig {
     };
 
     lifecycle: {
-        /** 意愿值的最大上限 */
+        /** 意愿值上限 */
         maxWillingness: Computed<number>;
         /** 意愿值衰减到一半所需的时间（秒）。这是一个基础值，会受对话热度影响 */
         decayHalfLifeSeconds: Computed<number>;
@@ -101,7 +101,7 @@ export interface WillingnessConfig {
         probabilityThreshold: Computed<number>;
         /** 超过门槛后，转换为概率时的放大系数 */
         probabilityAmplifier: Computed<number>;
-        /** 决定回复后，扣除的"发言精力惩罚"基础值 */
+        /** 普通对话成功回复后扣除的意愿值基础值 */
         replyCost: Computed<number>;
     };
 
@@ -139,7 +139,7 @@ const WillingnessConfigSchema: Schema<WillingnessConfig> = Schema.object({
     })
         .collapse()
         .experimental()
-        .description("话题意愿（实验性；兴趣沿用 TypeSafe 角色兴趣，留空使用兴趣关键词）"),
+        .description("话题意愿（实验性；兴趣沿用 System One 的角色兴趣，留空使用兴趣关键词）"),
     participation: Schema.object({
         enabled: Schema.boolean().default(false).description("成功回复后短暂保持对话参与，默认关闭"),
         durationSeconds: Schema.number().min(1).max(86400).default(60).description("参与保持的持续时间（秒，最多一天），仅成功回复会刷新"),
@@ -147,25 +147,33 @@ const WillingnessConfigSchema: Schema<WillingnessConfig> = Schema.object({
     })
         .collapse()
         .description("对话参与保持（不强制回复，沿用回复控制规则）"),
-    typesafe: Schema.object({
-        mode: Schema.union(["off", "observe", "adjust"]).default("off").description("TypeSafe 接话判断：关闭 / 仅记录 / 调整意愿"),
-        evaluationModel: Schema.dynamic("modelService.evaluationModels").description("判断模型，请在模型服务中配置 TypeSafe 提供商和评估能力"),
+    systemOne: Schema.object({
+        mode: Schema.union([
+            Schema.const("off").description("关闭"),
+            Schema.const("observe").description("仅记录判断结果"),
+            Schema.const("adjust").description("调整回复意愿"),
+        ])
+            .default("off")
+            .description("System One 接话判断模式"),
+        evaluationModel: Schema.dynamic("modelService.evaluationModels").description(
+            "决策模型（选择已勾选「评估」的 TypeSafe Jev、Google Gemini Decision 或 OpenAI GPT-6 Luna 模型）",
+        ),
         timeoutMs: Schema.number().min(100).max(30000).default(3000).description("判断超时（毫秒），失败后沿用原意愿"),
         historyLimit: Schema.natural().default(8).description("判断时参考的近期消息数"),
         interests: Schema.string().role("textarea").default("").description("角色兴趣，留空使用高兴趣关键词"),
         influence: Schema.number().min(0).max(1).default(0.5).description("本条消息意愿增益的调整强度"),
     })
         .collapse()
-        .description("TypeSafe 接话判断（启用后将近期对话发送给所选提供商）"),
+        .description("System One 接话判断（启用后会将近期对话发送给所选服务商，观察模式也会产生请求）"),
     base: Schema.object({
         text: Schema.computed<Schema<number>>(Schema.number().default(12))
             .default(12)
-            .description("收到普通文本消息的基础分<br/>这部分参数都可以通过 `添加分支` 进行更加精细化的配置"),
+            .description("每条普通文本消息增加的基础意愿值，可通过「添加分支」按条件设置"),
     })
         .collapse()
         .description("基础意愿"),
     attribute: Schema.object({
-        atMention: Schema.computed<Schema<number>>(Schema.number().default(100)).default(100).description("被@时的额外加成"),
+        atMention: Schema.computed<Schema<number>>(Schema.number().default(100)).default(100).description("机器人被明确 @ 时额外增加的意愿值"),
         isQuote: Schema.computed<Schema<number>>(Schema.number().default(15)).default(15).description("作为回复/引用时的额外加成"),
         isDirectMessage: Schema.computed<Schema<number>>(Schema.number().default(40)).default(40).description("在私聊场景下的额外加成"),
     })
@@ -179,11 +187,15 @@ const WillingnessConfigSchema: Schema<WillingnessConfig> = Schema.object({
         .collapse()
         .description("兴趣关键词与乘数"),
     lifecycle: Schema.object({
-        maxWillingness: Schema.computed<Schema<number>>(Schema.number().min(10).default(100)).default(100).description("意愿值的最大上限"),
+        maxWillingness: Schema.computed<Schema<number>>(Schema.number().min(10).default(100)).default(100).description("意愿值上限"),
         decayHalfLifeSeconds: Schema.computed<Schema<number>>(Schema.number().min(5).default(600)).default(600).description("意愿值衰减到一半所需的时间（秒）"),
-        probabilityThreshold: Schema.computed<Schema<number>>(Schema.number().min(0).default(55)).default(55).description("将意愿值转换为回复概率的激活门槛"),
-        probabilityAmplifier: Schema.computed<Schema<number>>(Schema.number().min(0.01).max(1).default(0.04)).default(0.04).description("概率放大系数"),
-        replyCost: Schema.computed<Schema<number>>(Schema.number().min(0).default(35)).default(35).description('决定回复后，扣除的"发言精力惩罚"'),
+        probabilityThreshold: Schema.computed<Schema<number>>(Schema.number().min(0).default(55))
+            .default(55)
+            .description("普通消息的回复门槛，意愿值超过此值后才计算回复概率"),
+        probabilityAmplifier: Schema.computed<Schema<number>>(Schema.number().min(0.01).max(1).default(0.04))
+            .default(0.04)
+            .description("超过门槛后每点意愿增加的回复概率，0.04 表示增加 4 个百分点"),
+        replyCost: Schema.computed<Schema<number>>(Schema.number().min(0).default(35)).default(35).description("普通对话成功回复后扣除的意愿值"),
         // refractoryPeriodMs: Schema.computed<Schema<number>>(Schema.number())
         //     .min(0)
         //     .default(3000)
@@ -195,9 +207,9 @@ const WillingnessConfigSchema: Schema<WillingnessConfig> = Schema.object({
 
 /** 视觉与多模态相关配置 */
 export interface VisionConfig {
-    /** 是否启用视觉功能 */
+    /** 允许向声明支持视觉的模型直接附图，辅助识图工具另行配置 */
     enableVision: boolean;
-    /** 允许的图片类型 */
+    /** 允许附带的图片 MIME 类型，例如 image/png */
     allowedImageTypes: string[];
     /** 允许在上下文中包含的最大图片数量 */
     maxImagesInContext: number;
@@ -212,8 +224,8 @@ export interface VisionConfig {
 }
 
 export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
-    enableVision: Schema.boolean().default(false).description("是否启用视觉功能"),
-    allowedImageTypes: Schema.array(Schema.string()).default(["image/jpeg", "image/png"]).description("允许的图片类型"),
+    enableVision: Schema.boolean().default(false).description("允许向声明支持视觉的模型直接附图，辅助识图工具另行配置"),
+    allowedImageTypes: Schema.array(Schema.string()).default(["image/jpeg", "image/png"]).description("允许附带的图片 MIME 类型，例如 image/png"),
     maxImagesInContext: Schema.number().default(3).description("在上下文中允许包含的最大图片数量"),
     imageLifecycleCount: Schema.number()
         .default(2)
@@ -229,7 +241,7 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
         .min(0)
         .max(20)
         .description("近图最多跟随后续用户消息次数；内部工具心跳不计数，0关闭额外近图保留，普通历史图片寿命仍生效"),
-    detail: Schema.union(["low", "high", "auto"]).default("low").description("图片细节程度"),
+    detail: Schema.union(["low", "high", "auto"]).default("low").description("图片细节等级（仅对支持 detail 参数的模型生效）"),
 });
 
 export type AgentBehaviorConfig = ArousalConfig &
@@ -252,6 +264,7 @@ export type AgentBehaviorConfig = ArousalConfig &
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
         deferredProcessingTime?: number;
+        scheduledQueueCapacity?: number;
         deferredQueueCapacity?: number;
         deferredMaxWaitSeconds?: number;
     };
@@ -265,8 +278,8 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
                 .default([...DEFAULT_BACKGROUND_TOOLS])
                 .description("允许后台执行的工具（取消勾选不影响普通调用）"),
             maxConcurrent: Schema.natural().min(1).max(32).default(4).description("同时执行的后台任务数上限"),
-            maxRetained: Schema.natural().min(1).max(1024).default(128).description("保留的后台任务数上限"),
-            timeoutMs: Schema.natural().min(1000).max(3600000).default(120000).description("后台任务执行超时（毫秒）"),
+            maxRetained: Schema.natural().min(1).max(1024).default(128).description("后台任务保留上限（含排队、运行和已完成的任务）"),
+            timeoutMs: Schema.natural().min(1000).max(3600000).default(120000).description("后台任务超时（毫秒，含排队时间，工具自身超时更短时以较短者为准）"),
         })
             .collapse()
             .description("后台工具任务"),
@@ -278,14 +291,20 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         contextInputBudgetTokens: Schema.natural()
             .default(16000)
             .description("上下文软输入预算（估算 Token，默认 16000；0 关闭）。优先保留本次触发消息、引用原文和近期完整轮次；模型容量与输出预留仍独立检查"),
-        heartbeat: Schema.number().min(1).max(10).default(5).role("slider").step(1).description("每轮对话最大心跳次数"),
+        heartbeat: Schema.number().min(1).max(10).default(5).role("slider").step(1).description("每轮回复最多进行几次模型决策（工具执行后继续决策也会计入）"),
         newMessageStrategy: Schema.union([
-            Schema.const("skip").description("跳过新消息（默认）"),
-            Schema.const("immediate").description("立即处理新消息"),
-            Schema.const("deferred").description("延迟处理被跳过话题"),
+            Schema.const("skip").description("仅保留历史，跳过本次回复"),
+            Schema.const("immediate").description("当前回复结束后处理"),
+            Schema.const("deferred").description("当前回复结束并经过安静期后处理"),
         ])
             .default("skip")
-            .description("处理新消息的策略"),
+            .description("正在回复时如何处理新消息"),
+        scheduledQueueCapacity: Schema.number()
+            .min(1)
+            .max(4096)
+            .step(1)
+            .default(64)
+            .description("每个会话最多排队的定时触发数。超出时拒绝新触发，持久提醒记录失败原因，可手动重试。"),
         deferredQueueCapacity: Schema.number()
             .min(1)
             .max(4096)

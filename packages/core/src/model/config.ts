@@ -10,7 +10,7 @@ export enum ModelSwitchingStrategy {
 
 /** 内容验证失败时的处理动作 */
 export enum ContentFailureAction {
-    FailoverToNext = "failover_to_next", // 立即切换到下一个模型
+    FailoverToNext = "failover_to_next", // 切换到模型组中的下一可用模型到下一个模型
     AugmentAndRetry = "augment_and_retry", // 增强提示词并在当前模型重试
 }
 
@@ -82,6 +82,10 @@ export interface ModelConfig {
     /** Declared maximum context, scoped to this provider/model. */
     contextLimit?: ContextLimitConfig;
     disableNativeToolCalling?: boolean;
+    deferredTools?: string[];
+    interactionUpdates?: boolean;
+    continuationInstruction?: string;
+    experimentProvider?: ProviderType;
     /** Set by native providers that only accept one current user turn. */
     statelessUserInput?: boolean;
     parameters?: {
@@ -105,7 +109,7 @@ const contextCapacityRowSchema: Schema<ContextCapacityRow> = Schema.object({
 });
 
 export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
-    modelId: Schema.string().required().description("模型ID"),
+    modelId: Schema.string().required().description("模型 ID"),
     abilities: Schema.array(
         Schema.union([
             ModelAbility.Chat,
@@ -153,7 +157,7 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
     ])
         .collapse()
         .description("上下文容量（未填写时保持原行为；auto 获取失败时显示未知）"),
-    disableNativeToolCalling: Schema.boolean().default(false).description("不支持原生工具调用（全局启用时改用 JSON 动作）"),
+    disableNativeToolCalling: Schema.boolean().default(false).description("对此模型禁用原生工具调用，改用 JSON 动作"),
 
     parameters: Schema.object({
         temperature: Schema.number().default(0.85).description("采样温度"),
@@ -182,8 +186,8 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
     retryPolicy: Schema.object({
         maxRetries: Schema.number().default(1).description("在切换到下一个模型前，在当前模型上的最大重试次数"),
         onContentFailure: Schema.union([
-            Schema.const(ContentFailureAction.FailoverToNext).description("立即切换"),
-            Schema.const(ContentFailureAction.AugmentAndRetry).description("修正Prompt并重试"),
+            Schema.const(ContentFailureAction.FailoverToNext).description("切换到模型组中的下一可用模型"),
+            Schema.const(ContentFailureAction.AugmentAndRetry).description("补充纠错提示并重试当前模型"),
         ])
             .default(ContentFailureAction.AugmentAndRetry)
             .description("响应内容无效时的处理方式"),
@@ -193,7 +197,7 @@ export const ModelConfigSchema: Schema<ModelConfig> = Schema.object({
 
     circuitBreakerPolicy: Schema.object({
         failureThreshold: Schema.number().default(3).description("连续失败多少次后开启断路器"),
-        cooldownSeconds: Schema.number().default(300).description("断路器开启后，模型被禁用的时长(秒)"),
+        cooldownSeconds: Schema.number().default(300).description("连续失败后暂停使用该模型的时长（秒）"),
     })
         .collapse()
         .description("断路器策略"),
@@ -220,6 +224,51 @@ const NativeLMStudioModelConfigSchema = Schema.object({
         .description("模型支持的能力"),
     disableNativeToolCalling: Schema.boolean().default(true).hidden(),
 }).description("单个模型配置") as Schema<ModelConfig>;
+
+export function supportsDynamicContext(type: ProviderType | undefined, id: string) {
+    return (type === "DeepSeek" && id === "deepseek-flash") || (type === "Google Gemini" && /^gemini-4(?:[.-]|$)/.test(id.replace(/^models\//, "")));
+}
+export function eligibleForDynamicContext(type: ProviderType | undefined, model: ModelConfig) {
+    return (
+        !!model?.modelId &&
+        supportsDynamicContext(type, model.modelId) &&
+        model.abilities?.includes(ModelAbility.Chat) &&
+        model.abilities.includes(ModelAbility.FunctionCalling) &&
+        !model.disableNativeToolCalling
+    );
+}
+export interface DynamicContextConfig {
+    enabled: boolean;
+    models: Array<{ model: ModelDescriptor; enabled: boolean }>;
+    deepseek?: { deferredTools: string[] };
+    gemini?: { continuationInstruction: string };
+}
+
+const dynamicContextSchema = Schema.object({
+    enabled: Schema.boolean().default(false).description("启用缓存友好的动态上下文管理。关闭后保留下方配置。"),
+    models: Schema.array(
+        Schema.object({
+            model: Schema.dynamic("modelService.dynamicContextModels").required().description("提供商 / 模型"),
+            enabled: Schema.boolean().default(false).description("启用"),
+        }),
+    )
+        .role("table")
+        .default([])
+        .description("仅对表中单独启用的模型生效。请使用原生工具调用。同一提供商和模型重复填写时停用该组合。"),
+    deepseek: Schema.object({
+        deferredTools: Schema.array(Schema.string())
+            .default([])
+            .experimental()
+            .description(
+                "延迟加载的工具名（仅 deepseek-flash 原生工具模式，留空关闭）。启用后使用非流式 Responses API，每次决策最多追加两次工具搜索请求。发送和静默工具始终保留。",
+            ),
+    }).description("DeepSeek · 延迟加载工具"),
+    gemini: Schema.object({
+        continuationInstruction: Schema.string().role("textarea").default("").description("首次工具执行后的补充系统指令。留空仅更新工具，不展开占位符。"),
+    }).description("Gemini 4 · 对话中途更新指令与工具。使用非流式 Interactions API，Google 会保存交互。插件仅在本轮回复内续接。"),
+})
+    .experimental()
+    .description("缓存友好的动态上下文管理");
 
 const PROVIDERS = {
     TypeSafe: { baseURL: "https://api.typesafe.ai/v1/", link: "https://typesafe.ai/" },
@@ -364,6 +413,7 @@ export const ProviderConfigSchema: Schema<ProviderConfig> = Schema.intersect([
     .description("提供商配置");
 
 export interface ModelServiceConfig {
+    dynamicContext?: DynamicContextConfig;
     providers: ProviderConfig[];
     modelGroups: Array<{ name: string; models: ModelDescriptor[]; strategy: ModelSwitchingStrategy }>;
     task: {
@@ -373,6 +423,7 @@ export interface ModelServiceConfig {
 }
 
 export const ModelServiceConfigSchema: Schema<ModelServiceConfig> = Schema.object({
+    dynamicContext: dynamicContextSchema,
     providers: Schema.array(ProviderConfigSchema).description("模型提供商，配置 API 地址、密钥和可用模型"),
     modelGroups: Schema.array(
         Schema.object({

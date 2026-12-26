@@ -60,7 +60,7 @@ const LOGGER_SEGMENT_MAP: Record<string, string> = {
     心跳处理器: "agent:heartbeat",
     刺激调度器: "agent:scheduler",
     话题分析: "agent:topics",
-    "TypeSafe 接话判断": "agent:typesafe",
+    "System One 接话判断": "agent:systemOne",
     意愿管理器: "agent:willing",
     模型服务: "model",
     提供商: "model:provider",

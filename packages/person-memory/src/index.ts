@@ -43,6 +43,7 @@ export interface Config {
     memoryDomain?: string;
     recallScope?: "current" | "mind";
     automaticRecall?: boolean;
+    contextualRecall?: boolean;
     memoryRetentionDays?: number;
 }
 export const Config: Schema<Config> = Schema.intersect([
@@ -65,9 +66,15 @@ export const Config: Schema<Config> = Schema.intersect([
             .description(
                 "共同记忆域名称，例如 suni。留空按平台和机器人账号分别管理；填写相同名称会共享人物认识。更改名称会切换数据域，不会自动搬迁旧档案；旧场景需用 people.import 显式导入",
             ),
-        recallScope: Schema.union([Schema.const("current").description("仅当前会话"), Schema.const("mind").description("共同域内允许的会话")])
+        recallScope: Schema.union([
+            Schema.const("current").description("仅当前会话"),
+            Schema.const("mind").description("共同域内允许的群聊，私聊来源仅限原私聊"),
+        ])
             .default("mind")
             .description("仅控制经历召回范围，不控制人物画像的共享。mind 也只读取域内已记录且当前配置允许访问的会话，不会读取任意群或平台历史"),
+        contextualRecall: Schema.boolean()
+            .default(false)
+            .description("开启自动回忆后，对未明确提及往事的问题也查找连续关键词匹配的发言。每轮最多补充两条，增加数据库查询。"),
         automaticRecall: Schema.boolean().default(true).description("明确提及往事时自动查找相关记忆；也可通过 person_recall 主动查询"),
         memoryRetentionDays: Schema.number()
             .min(0)

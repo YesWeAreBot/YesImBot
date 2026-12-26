@@ -190,6 +190,17 @@ export function applySharedMemory(ctx: Context, config: Config) {
         return { scope, state };
     };
     const targetAllowed = (target: RecallTarget, session: Session): boolean => {
+        // Being able to read a DM never grants disclosure to another audience.
+        if (
+            target.isDirect &&
+            (!session.isDirect ||
+                !target.userId ||
+                target.userId !== session.userId ||
+                target.platform !== session.platform ||
+                target.selfId !== session.selfId ||
+                target.channelId !== session.channelId)
+        )
+            return false;
         const bot = ctx.bots.find((b) => b.platform === target.platform && b.selfId === target.selfId);
         if (!bot) return false;
         const probe = bot.session({
@@ -482,6 +493,33 @@ export function applySharedMemory(ctx: Context, config: Config) {
                 text += `\n<recalled_sources>${boundedData(await recall(session, { query: (session.content || "").slice(0, 160), limit: 4 }), 4000)}</recalled_sources>`;
             } catch (error) {
                 logger.debug(`自动回忆未完成：${String(error)}`);
+            }
+        }
+        if (
+            config.automaticRecall &&
+            config.contextualRecall &&
+            !text.includes("<recalled_sources>") &&
+            session.content &&
+            session.content.trim().length >= 4
+        ) {
+            try {
+                const query = session.content.trim().slice(0, 160).toLowerCase();
+                const phrases = new Set(
+                    query.match(/[\p{L}\p{N}]{4,}/gu)?.flatMap((word) => Array.from({ length: word.length - 3 }, (_, i) => word.slice(i, i + 4))),
+                );
+                if (phrases.size) {
+                    const results = await recall(session, { query, limit: 8 });
+                    const related = results.sources
+                        .filter(
+                            (row) =>
+                                !(row.messageId === session.messageId && row.platform === session.platform && row.channelId === session.channelId) &&
+                                [...phrases].some((phrase) => row.content.toLowerCase().includes(phrase)),
+                        )
+                        .slice(0, 2);
+                    if (related.length) text += `\n<recalled_sources>${boundedData({ sources: related, notice: results.notice }, 2200)}</recalled_sources>`;
+                }
+            } catch (error) {
+                logger.debug(`关联回忆未完成：${String(error)}`);
             }
         }
         if (typeof world.getFrameworkEvents === "function") {

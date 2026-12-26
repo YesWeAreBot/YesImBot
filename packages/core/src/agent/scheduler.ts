@@ -23,6 +23,7 @@ export class StimulusScheduler {
     private readonly deferredExpiry = new Map<string, NodeJS.Timeout>();
     private readonly deferredTimers = new Map<string, NodeJS.Timeout>();
     private readonly pendingStimuli = new Map<string, AgentStimulus<any>>();
+    private readonly preferCompletion = new Set<string>();
     private readonly scheduledStimuli = new Map<string, Array<AgentStimulus<any>>>();
     private readonly completionStimuli = new Map<string, Array<AgentStimulus<any>>>();
     private readonly deferredReady = new Set<string>();
@@ -56,7 +57,14 @@ export class StimulusScheduler {
         const { channelCid: channelKey, type } = stimulus;
 
         if (type === "scheduled_task") {
+            stimulus.receipt?.accept();
             const queue = this.scheduledStimuli.get(channelKey) ?? [];
+            if (queue.length >= (this.config.scheduledQueueCapacity ?? 64)) {
+                stimulus.receipt?.finish("scheduled_queue_full");
+                this.observe?.(stimulus, "cancelled", "scheduled_queue_full");
+                this.logger.warn(`定时触发队列已满 · 会话 ${channelKey} · 等待 ${queue.length}`);
+                return;
+            }
             queue.push(stimulus);
             this.scheduledStimuli.set(channelKey, queue);
             this.observe?.(stimulus, "queued", "scheduled_task");
@@ -147,7 +155,11 @@ export class StimulusScheduler {
         const skipped = this.skippedStimulus.get(channelKey);
         if (pending) this.observe?.(pending, "cancelled", reason);
         if (skipped) this.observe?.(skipped, "cancelled", reason);
-        for (const scheduled of this.scheduledStimuli.get(channelKey) ?? []) this.observe?.(scheduled, "cancelled", reason);
+        for (const scheduled of this.scheduledStimuli.get(channelKey) ?? []) {
+            scheduled.receipt?.finish(reason);
+            this.observe?.(scheduled, "cancelled", reason);
+        }
+        this.preferCompletion.delete(channelKey);
         this.scheduledStimuli.delete(channelKey);
         for (const completion of this.completionStimuli.get(channelKey) ?? []) this.observe?.(completion, "cancelled", reason);
         this.completionStimuli.delete(channelKey);
@@ -206,7 +218,12 @@ export class StimulusScheduler {
         for (const stimulus of this.pendingStimuli.values()) this.observe?.(stimulus, "cancelled", "disposed");
         for (const stimulus of this.skippedStimulus.values()) this.observe?.(stimulus, "cancelled", "disposed");
         for (const queue of this.completionStimuli.values()) for (const stimulus of queue) this.observe?.(stimulus, "cancelled", "disposed");
-        for (const queue of this.scheduledStimuli.values()) for (const stimulus of queue) this.observe?.(stimulus, "cancelled", "disposed");
+        for (const queue of this.scheduledStimuli.values())
+            for (const stimulus of queue) {
+                stimulus.receipt?.finish("disposed");
+                this.observe?.(stimulus, "cancelled", "disposed");
+            }
+        this.preferCompletion.clear();
         this.scheduledStimuli.clear();
         this.debouncedReplyTasks.forEach((task) => task.dispose());
         this.deferredTimers.forEach((timer) => clearTimeout(timer));
@@ -237,9 +254,11 @@ export class StimulusScheduler {
     private drainCompletion(channelKey: string): void {
         if (this.disposed || this.runningTasks.has(channelKey) || this.pendingStimuli.has(channelKey)) return;
         const queue = this.scheduledStimuli.get(channelKey);
-        const scheduled = queue?.shift();
+        const alternate = this.preferCompletion.delete(channelKey) && this.completionStimuli.has(channelKey);
+        const scheduled = alternate ? undefined : queue?.shift();
         if (!queue?.length) this.scheduledStimuli.delete(channelKey);
         if (scheduled) {
+            if (queue?.length || this.completionStimuli.has(channelKey)) this.preferCompletion.add(channelKey);
             void this.executeTask(channelKey, scheduled);
             return;
         }

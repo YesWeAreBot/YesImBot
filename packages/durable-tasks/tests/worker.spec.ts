@@ -35,8 +35,9 @@ it("dispatches each due reminder once with its explicit runtime owner", async (t
     const deliveries: any[] = [];
     const worker = new TaskWorker(store, {
         prepare: async () => ({ session: {} as any, ownerId: "world-runtime-owner" }),
-        dispatch: (...args) => {
+        dispatch: async (...args) => {
             deliveries.push(args);
+            return { outcome: Promise.resolve("completed") };
         },
     });
     await worker.start();
@@ -52,8 +53,9 @@ it("fails a due job when the bot, channel, or permission cannot be revalidated",
     const deliveries: any[] = [];
     const worker = new TaskWorker(store, {
         prepare: async () => ({ error: "channel_not_allowed" }),
-        dispatch: (...args) => {
+        dispatch: async (...args) => {
             deliveries.push(args);
+            return { outcome: Promise.resolve("completed") };
         },
     });
     await worker.start();
@@ -76,8 +78,9 @@ for (const reason of ["cancel", "stop"] as const)
                 await waiting;
                 return { session: {} as any, ownerId: "owner" };
             },
-            dispatch: (...args) => {
+            dispatch: async (...args) => {
                 deliveries.push(args);
+                return { outcome: Promise.resolve("completed") };
             },
         });
         await worker.start();
@@ -97,8 +100,9 @@ it("marks an uncertain running job failed on restart instead of re-emitting it",
     const deliveries: any[] = [];
     const worker = new TaskWorker(store, {
         prepare: async () => ({ session: {} as any, ownerId: "owner" }),
-        dispatch: (...args) => {
+        dispatch: async (...args) => {
             deliveries.push(args);
+            return { outcome: Promise.resolve("completed") };
         },
     });
     await worker.start();

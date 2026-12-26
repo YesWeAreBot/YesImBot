@@ -86,7 +86,7 @@ it("records the actual roll and accepted scheduling without retaining message te
 it.each(["observe", "adjust"] as const)("records semantic results and applies the correct gain in %s mode", async (mode) => {
     const t = setup();
     let evaluations = 0;
-    t.core.config.typesafe = {
+    t.core.config.systemOne = {
         mode,
         evaluationModel: { providerName: "test", modelId: "test" },
         timeoutMs: 1000,
@@ -119,13 +119,13 @@ it.each(["observe", "adjust"] as const)("records semantic results and applies th
     expect(record.calculation?.after).toBe(mode === "adjust" ? 18 : 12);
     t.core.queryDecision(t.session);
     expect(evaluations).toBe(1);
-    expect(t.logs.join("\n")).toContain(mode === "adjust" ? "TypeSafe 1.500（参与计分）" : "TypeSafe 1.500（仅观察）");
+    expect(t.logs.join("\n")).toContain(mode === "adjust" ? "System One 1.500（参与计分）" : "System One 1.500（仅观察）");
 });
 
 it("explains direct-message bypass without starting a semantic request", () => {
     const t = setup();
     t.session.isDirect = true;
-    t.core.config.typesafe = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
+    t.core.config.systemOne = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
     t.core.receiveStimulus({ type: "user_message", session: t.session });
     expect(t.logs.join("\n")).toContain("私聊");
     expect(t.decisions.latest({ ...t.target, isDirect: true })?.assessment?.status).toBe("bypassed");

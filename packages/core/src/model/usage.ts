@@ -59,10 +59,10 @@ const emptyUsage = (): TokenUsage => ({ in: null, out: null, cr: null, cw: null,
 /** Anthropic excludes cached input from input_tokens; OpenAI includes it in prompt_tokens. */
 export function normalizeUsage(value: any): TokenUsage {
     if (!value || typeof value !== "object") return emptyUsage();
-    let input = number(value.prompt_tokens, value.input_tokens, value.promptTokens, value.inputTokens);
+    let input = number(value.prompt_tokens, value.input_tokens, value.total_input_tokens, value.promptTokens, value.inputTokens);
     if (input === null && typeof value.prompt_cache_miss_tokens === "number" && typeof value.prompt_cache_hit_tokens === "number")
         input = number(value.prompt_cache_miss_tokens + value.prompt_cache_hit_tokens);
-    const out = number(value.completion_tokens, value.output_tokens, value.completionTokens, value.outputTokens);
+    const out = number(value.completion_tokens, value.output_tokens, value.total_output_tokens, value.completionTokens, value.outputTokens);
     const cr = number(
         value.prompt_tokens_details?.cached_tokens,
         value.input_tokens_details?.cached_tokens,

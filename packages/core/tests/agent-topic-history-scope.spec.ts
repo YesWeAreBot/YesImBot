@@ -2,10 +2,10 @@ import { expect, it } from "vitest";
 
 import { replyKey } from "../src/agent/reply-control";
 import { TopicManager } from "../src/agent/topics";
-import { TypeSafeEvaluator } from "../src/agent/typesafe";
+import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { loggingStub, stubCtx } from "./helpers/yesimbot";
 
-for (const mode of ["typesafe", "topics"]) {
+for (const mode of ["systemOne", "topics"]) {
     it(`limits ${mode} recent history to the current Telegram group/topic`, async () => {
         const queries: string[] = [],
             inputs: any[] = [];
@@ -48,7 +48,7 @@ for (const mode of ["typesafe", "topics"]) {
                 },
             }),
         };
-        const evaluator = new TypeSafeEvaluator(ctx, { typesafe: config } as any, model);
+        const evaluator = new SystemOneEvaluator(ctx, { systemOne: config } as any, model);
         const topics = new TopicManager(ctx, config, { logging: loggingStub(), model });
         try {
             for (const guildId of ["-10001", "-10002"]) {
@@ -64,7 +64,7 @@ for (const mode of ["typesafe", "topics"]) {
                     timestamp: Date.now(),
                     toJSON: () => ({ message: { content: "hello" } }),
                 };
-                if (mode === "typesafe") await evaluator.evaluate(session, new AbortController().signal);
+                if (mode === "systemOne") await evaluator.evaluate(session, new AbortController().signal);
                 else await topics.assess(session, replyKey(session), new AbortController().signal);
                 expect(session.channelId).toBe("7");
             }

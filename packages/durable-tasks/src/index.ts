@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import { Context, Schema, h, type Session } from "koishi";
 import * as shared from "koishi-plugin-yesimbot";
 
@@ -8,11 +10,42 @@ import { TaskWorker } from "./worker";
 
 export const name = "yesimbot-durable-tasks";
 export const inject = ["database", "yesimbot"];
+interface Route {
+    name: string;
+    platform: string;
+    selfId: string;
+    origin: string;
+    originGuild?: string;
+    watch: string;
+    watchGuild?: string;
+}
+const routeKey = (r: Route) =>
+    createHash("sha256")
+        .update(JSON.stringify([r.name, r.platform, r.selfId, r.origin, r.originGuild || "", r.watch, r.watchGuild || ""]))
+        .digest("hex");
+function originMatches(r: Route, t: TaskTarget) {
+    return !t.isDirect && t.platform === r.platform && t.selfId === r.selfId && t.channelId === r.origin && t.guildId === (r.originGuild || "");
+}
 export interface Config {
+    routes?: Route[];
     enabled: boolean;
     pollIntervalSeconds: number;
 }
 export const Config: Schema<Config> = Schema.object({
+    routes: Schema.array(
+        Schema.object({
+            name: Schema.string().required().description("触发规则名"),
+            platform: Schema.string().required().description("平台"),
+            selfId: Schema.string().required().description("机器人账号"),
+            origin: Schema.string().required().description("预约与回复频道"),
+            originGuild: Schema.string().description("预约群组 ID"),
+            watch: Schema.string().required().description("监听频道"),
+            watchGuild: Schema.string().description("监听群组 ID"),
+        }),
+    )
+        .role("table")
+        .default([])
+        .description("跨群触发授权。仅监听预约者本人在指定群的下一次发言，不转发消息，结果返回预约群。群组 ID 必须与适配器一致。"),
     enabled: Schema.boolean().default(false).description("启用持久提醒；只提交 Agent 唤醒，不保证发送消息"),
     pollIntervalSeconds: Schema.number().min(1).max(60).default(5).description("到期检查间隔（秒）"),
 });
@@ -66,7 +99,23 @@ export function apply(ctx: Context, config: Config) {
     const ownerId = world.stimulusOwnerId;
     let active = true;
     let initialized = false;
-    const allowed = (session: Session) => active && initialized && ctx.filter(session) && world.stimulusOwnerId === ownerId && world.isChannelAllowed(session);
+    const fences = new Set<(t: TaskTarget) => boolean>();
+    const writes = new Set<Promise<unknown>>();
+    const tracked = async <T>(write: Promise<T>) => {
+        writes.add(write);
+        try {
+            return await write;
+        } finally {
+            writes.delete(write);
+        }
+    };
+    const allowed = (session: Session) =>
+        active &&
+        initialized &&
+        ![...fences].some((matches) => matches(target(session))) &&
+        ctx.filter(session) &&
+        world.stimulusOwnerId === ownerId &&
+        world.isChannelAllowed(session);
     const runtime: DeliveryRuntime = {
         bots: ctx.bots,
         filter: (session) => active && ctx.filter(session),
@@ -78,18 +127,37 @@ export function apply(ctx: Context, config: Config) {
                 { id: JSON.stringify([task.platform, task.selfId, shared.conversationChannelId(task)]) },
             ),
     };
+    const routes = config.routes ?? [];
+    const authorized = (task: import("./store").DurableTask) => !task.watchKey || routes.some((r) => originMatches(r, task) && routeKey(r) === task.watchKey);
+    if (routes.length)
+        ctx.on("yesimbot/before-user-stimulus", async (session) => {
+            if (!allowed(session) || session.isDirect || !session.userId || session.userId === session.selfId || session.author?.isBot || !session.messageId)
+                return;
+            for (const r of routes) {
+                if (
+                    session.platform !== r.platform ||
+                    session.selfId !== r.selfId ||
+                    session.channelId !== r.watch ||
+                    (session.guildId || "") !== (r.watchGuild || "")
+                )
+                    continue;
+                if (!allowed(session)) return;
+                await tracked(store.signal(routeKey(r), session.userId, Date.now()));
+            }
+        });
     const createWorker = () =>
         new TaskWorker(store, {
-            prepare: (task) => prepareDelivery(runtime, task, ownerId),
+            prepare: async (task) => (authorized(task) ? prepareDelivery(runtime, task, ownerId) : { error: "watch_grant_revoked" }),
             dispatch: (session, task, id) =>
                 dispatchReminder(
                     world,
                     ctx.emit.bind(ctx) as ReminderEmit,
                     async () => {
-                        if (!active || !currentTargetAllowed(runtime, session, id)) return false;
+                        if (!allowed(session) || !currentTargetAllowed(runtime, session, id)) return false;
                         const rules = await runtime.rules(task);
                         // Read cancellation after every asynchronous policy lookup.
-                        if ((await store.get(task.id))?.status !== "running") return false;
+                        const current = await store.get(task.id);
+                        if (current?.status !== "running" || current.attempt !== task.attempt || !authorized(task)) return false;
                         return (
                             active &&
                             currentTargetAllowed(runtime, session, id) &&
@@ -118,24 +186,74 @@ export function apply(ctx: Context, config: Config) {
         removers.push(remove);
     };
     register({
+        name: "list_reminders",
+        readOnly: true,
+        description: "查询本人在当前会话最近 20 个提醒的状态、时间和编号，列出 wait_for 可用规则名。不得猜测规则。",
+        parameters: Schema.object({}),
+        isSupported: (session: Session) => !!session && allowed(session),
+        async execute({ session }: { session?: Session }) {
+            try {
+                if (!session?.userId || !allowed(session)) throw new Error("当前会话未启用持久提醒");
+                const bound = target(session);
+                const rows = await store.own(bound);
+                if (!allowed(session) || !sameTarget(bound, session) || session.userId !== bound.requester) throw new Error("提醒查询失效");
+                return success({
+                    rules: routes.filter((r) => originMatches(r, bound)).map((r) => r.name),
+                    tasks: rows.map(({ id, status, deadline, error, content }) => ({ id, status, deadline, error, preview: content.slice(0, 100) })),
+                });
+            } catch (error) {
+                return failure(error);
+            }
+        },
+    });
+    register({
         name: "schedule_reminder",
         description:
-            "在当前会话创建持久提醒。deadline 是未来 366 天内的 Unix 毫秒时间，idempotency_key 用于同一次请求去重。content 是普通提醒正文，不能用于执行工具。到期重新检查权限并唤醒 Agent；成功创建或 completed 均不代表已发消息。不能指定其他机器人或频道。",
-        parameters: Schema.object({ deadline: Schema.number().required(), content: Schema.string().required(), idempotency_key: Schema.string().required() }),
+            "在当前会话创建持久提醒。deadline 为 Unix 毫秒时间，也可用 delay_seconds 指定相对秒数，二选一，最多 366 天，idempotency_key 用于同一次请求去重。content 是普通提醒正文，不能用于执行工具。到期重新检查权限并唤醒 Agent；成功创建或 completed 均不代表已发消息。不能指定其他机器人或频道。可选 wait_for 指定 list_reminders 返回的规则名，等待预约者本人在规则对应群的下一条消息，超时作废，结果仍返回当前群。",
+        parameters: Schema.object({
+            wait_for: Schema.string(),
+            deadline: Schema.number(),
+            delay_seconds: Schema.number().min(1).max(31622400),
+            content: Schema.string().required(),
+            idempotency_key: Schema.string().required(),
+        }),
         isSupported: (session: Session) => !!session && allowed(session),
-        async execute(args: { session?: Session; deadline: number; content: string; idempotency_key: string }) {
+        async execute(args: { session?: Session; wait_for?: string; deadline?: number; delay_seconds?: number; content: string; idempotency_key: string }) {
             try {
                 if (!args.session || !allowed(args.session)) throw new Error("当前会话未启用持久提醒");
                 const session = args.session;
                 const boundTarget = target(session);
                 const isCurrent = () => allowed(session) && sameTarget(boundTarget, session) && boundTarget.requester === session.userId;
-                const task = await store.enqueue(
-                    { ...boundTarget, deadline: args.deadline, content: args.content, idempotencyKey: args.idempotency_key },
-                    Date.now(),
-                    isCurrent,
+                if (
+                    (args.deadline === undefined) === (args.delay_seconds === undefined) ||
+                    (args.delay_seconds !== undefined && (!Number.isSafeInteger(args.delay_seconds) || args.delay_seconds < 1))
+                )
+                    throw new Error("deadline 和 delay_seconds 必须且只能指定一个，延迟须为正整数秒");
+                const matches = routes.filter((r) => originMatches(r, boundTarget) && r.name === args.wait_for);
+                if (args.wait_for !== undefined && (!args.wait_for || matches.length !== 1)) throw new Error("当前会话未授权该触发规则或规则重名");
+                const route = matches[0];
+                const watch = route
+                    ? {
+                          watchKey: routeKey(route),
+                          watchedChannel: shared.conversationChannelId({
+                              platform: route.platform,
+                              channelId: route.watch,
+                              guildId: route.watchGuild,
+                              isDirect: false,
+                          }),
+                      }
+                    : {};
+                const deadline = args.deadline ?? Date.now() + args.delay_seconds! * 1000;
+                const task = await tracked(
+                    store.enqueue({ ...boundTarget, ...watch, deadline, content: args.content, idempotencyKey: args.idempotency_key }, Date.now(), isCurrent),
                 );
                 if (!isCurrent()) throw new TaskAcceptedAfterInvalidation(task);
-                return success({ id: task.id, status: task.status, deadline: task.deadline, meaning: "到期仅提交 Agent 唤醒，不保证发送消息" });
+                return success({
+                    id: task.id,
+                    status: task.status,
+                    deadline: task.deadline,
+                    meaning: task.watchKey ? "等待指定群本人发言，超时作废" : "到期提交 Agent 处理，不保证发送消息",
+                });
             } catch (error) {
                 if (error instanceof TaskAcceptedAfterInvalidation) return { ...failure(error), accepted: { id: error.task.id, status: error.task.status } };
                 return failure(error);
@@ -188,7 +306,13 @@ export function apply(ctx: Context, config: Config) {
             if (!task || !sameTarget(task, session)) return h.text("提醒不存在或不属于当前会话");
             const changed = action === "cancel" ? await store.cancel(task.id) : await store.retry(task.id, Date.now());
             if (!isCurrent()) return h.text(`会话已失效；数据库${action}操作${changed ? "已接受" : "未改变状态"}，已提交的操作无法撤回`);
-            return h.text(changed ? (action === "cancel" ? "已取消；已经投递的唤醒无法撤回" : "已排队重试；completed 仅表示提交唤醒") : "状态不允许此操作");
+            return h.text(
+                changed
+                    ? action === "cancel"
+                        ? "已取消；已经投递的唤醒无法撤回"
+                        : "已排队重试；completed 表示回复轮次成功，silent 表示未回复"
+                    : "状态不允许此操作",
+            );
         });
     }
     ctx.on("ready", async () => {
@@ -204,6 +328,29 @@ export function apply(ctx: Context, config: Config) {
                 getScope(ctx, (message) => logger.warn(message), { owner: ctx }),
             ),
         );
+        shared.registerHistoryResetParticipant(ctx, {
+            prepare(scope) {
+                const matches = (task: TaskTarget) =>
+                    "platform" in scope
+                        ? task.platform === scope.platform && shared.conversationChannelId(task) === scope.channelId
+                        : scope.type === "all" || task.isDirect === (scope.type === "private");
+                fences.add(matches);
+                const ready = (async () => {
+                    await Promise.allSettled(writes);
+                    if ("platform" in scope) {
+                        const parsed = shared.parseConversationChannelId(scope.platform, scope.channelId);
+                        await store.purge({ platform: scope.platform, ...parsed });
+                        await store.purgeWatched(scope.platform, scope.channelId);
+                    } else await store.purge(scope.type === "all" ? {} : { isDirect: scope.type === "private" });
+                })();
+                return {
+                    ready,
+                    release: () => {
+                        fences.delete(matches);
+                    },
+                };
+            },
+        });
         const readyWorker = (worker = createWorker());
         await readyWorker.start();
         if (!active) return;

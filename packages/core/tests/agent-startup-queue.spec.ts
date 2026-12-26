@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 
 import { AgentCore } from "../src/agent/agent-core";
-import { TypeSafeEvaluator } from "../src/agent/typesafe";
+import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { prepareHistoryReset } from "../src/world/history-reset";
 import { loggingStub } from "./helpers/yesimbot";
 
@@ -154,12 +154,12 @@ for (const outcome of ["success", "failure"] as const)
         const f = fixture();
         f.core.receiveStimulus = f.receive;
         f.core.worldState.isBotMuted = () => false;
-        f.core.config.typesafe = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
+        f.core.config.systemOne = { mode: "adjust", evaluationModel: { providerName: "p", modelId: "m" } };
         const scheduled = vi.fn<() => void>();
         f.core.processStimulus = scheduled;
         let resolve!: (value: number) => void;
         let reject!: (error: Error) => void;
-        const evaluator = vi.spyOn(TypeSafeEvaluator.prototype, "evaluate").mockImplementation(
+        const evaluator = vi.spyOn(SystemOneEvaluator.prototype, "evaluate").mockImplementation(
             () =>
                 new Promise((r, j) => {
                     resolve = r;
@@ -246,3 +246,40 @@ for (const lateOutcome of ["success", "failure"] as const)
 function schedulerSession(messageId: string) {
     return { platform: "qq", channelId: "g", selfId: "bot", messageId, bot: { platform: "qq", selfId: "bot" } };
 }
+
+it.each(["completed", "explicit_silence", "failed", "reminder_invalidated"])(
+    "returns scheduled turn result without settling user willingness: %s",
+    async (outcome) => {
+        const f = fixture();
+        f.core.receiveStimulus = f.receive;
+        f.core.worldState.isBotMuted = () => false;
+        const before = vi.fn<() => void>(),
+            after = vi.fn<() => void>();
+        f.core.willing.handlePreReply = before;
+        f.core.willing.handlePostReply = after;
+        const run = vi.fn<(s: unknown, report: (status: string) => void) => Promise<boolean>>(async (_s, report) => {
+            report(outcome);
+            return outcome === "completed";
+        });
+        f.core.processor.runCycle = run;
+        f.finish();
+        await f.core.start();
+        const accept = vi.fn<() => void>(),
+            finish = vi.fn<(status: string) => void>();
+        for (const listener of f.listeners.get("agent/stimulus") ?? [])
+            listener(
+                {
+                    type: "scheduled_task",
+                    session: { platform: "qq", channelId: "g", selfId: "bot", userId: "u", elements: [], bot: { selfId: "bot" } },
+                    payload: { taskId: "1" },
+                    receipt: { accept, current: async () => outcome !== "reminder_invalidated", finish },
+                },
+                "owner",
+            );
+        expect(accept).toHaveBeenCalledOnce();
+        await vi.waitFor(() => expect(finish).toHaveBeenCalledWith(outcome === "failed" ? "model_decision_failed" : outcome));
+        expect(run).toHaveBeenCalledTimes(outcome === "reminder_invalidated" ? 0 : 1);
+        expect(before).not.toHaveBeenCalled();
+        expect(after).not.toHaveBeenCalled();
+    },
+);

@@ -13,6 +13,7 @@ import { ModelAbility, ModelConfig } from "./config";
 import { parseContextLimit } from "./context-limit";
 import { observeModelReportRequest, withModelConversationReport } from "./conversation-capture";
 import { getNativeFetchProtocol } from "./native-fetch";
+import { experimentalModel, withExperimentalRequest } from "./native/experimental";
 import { StreamDiagnostics } from "./stream-diagnostics";
 import { observeUsageFetch, withUsageScope } from "./usage";
 import type { UsageOwner } from "./usage-owner";
@@ -138,11 +139,19 @@ export class ChatModel extends BaseModel implements IChatModel {
      */
     public async chat(options: ChatRequestOptions): Promise<GenerateTextResult> {
         // 优先级: 运行时参数 > 模型配置 > 默认值 (true)
-        const useStream = options.stream ?? this.config.parameters?.stream ?? true;
+        const experiment =
+            options.singleStep &&
+            options.requestPurpose === "主对话" &&
+            options.tools?.length &&
+            !this.config.disableNativeToolCalling &&
+            experimentalModel(this.config);
+        const useStream = experiment ? false : (options.stream ?? this.config.parameters?.stream ?? true);
         const requestId = `chat-${++ChatModel.requestSequence}`;
         const chatOptions = this.buildChatOptions(options);
         const fetch = chatOptions.fetch!;
-        chatOptions.fetch = observeModelReportRequest((input, init) => fetch(input as URL, init ?? {}));
+        chatOptions.fetch = observeModelReportRequest((input, init) =>
+            experiment ? withExperimentalRequest(this.config, () => fetch(input as URL, init ?? {})) : fetch(input as URL, init ?? {}),
+        );
         const capacity =
             this.config.contextLimit?.mode === "custom"
                 ? parseContextLimit(this.config.contextLimit.value ?? "")

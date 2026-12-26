@@ -35,7 +35,7 @@ const questions = {
     },
 } as const;
 
-export class TypeSafeEvaluator {
+export class SystemOneEvaluator {
     constructor(
         private readonly ctx: Context,
         private readonly config: Config,
@@ -47,10 +47,10 @@ export class TypeSafeEvaluator {
         signal: AbortSignal,
         onAnswers?: (answers: { addressed: number; interested: number; others: number }) => void,
     ): Promise<number | null> {
-        const config = this.config.typesafe!;
+        const config = this.config.systemOne!;
         const selected = config.evaluationModel;
         if (!selected?.providerName || !selected.modelId || signal.aborted) return null;
-        const logger = this.ctx.yesimbot?.logging?.getLogger("[TypeSafe 接话判断]");
+        const logger = this.ctx.yesimbot?.logging?.getLogger("[System One 接话判断]");
         const started = Date.now();
         const identity = `[${selected.providerName}][${selected.modelId}]`;
         const controller = new AbortController();
@@ -82,8 +82,8 @@ export class TypeSafeEvaluator {
             else logger?.info?.(message);
             return multiplier;
         } catch (error) {
-            const http = error instanceof Error ? /^TypeSafe request failed with status (\d{3})$/.exec(error.message)?.[1] : undefined;
-            const invalid = error instanceof Error && error.message === "Invalid TypeSafe evaluation response";
+            const http = error instanceof Error ? /^(?:TypeSafe|System One) request failed with status (\d{3})$/.exec(error.message)?.[1] : undefined;
+            const invalid = error instanceof Error && /^(Invalid TypeSafe|Invalid System One) evaluation response$/.test(error.message);
             logger?.warn?.(
                 `${identity} ${signal.aborted ? "已取消" : timedOut ? "超时" : "请求失败"} | 错误类型: ${error instanceof Error ? error.name : "unknown"}${http ? ` | HTTP: ${http}` : ""}${invalid ? " | 响应结构无效" : ""} | 耗时: ${Date.now() - started}ms | 沿用普通意愿`,
             );
@@ -100,11 +100,11 @@ export class TypeSafeEvaluator {
         signal: AbortSignal,
         onAnswers?: (answers: { addressed: number; interested: number; others: number }) => void,
     ): Promise<number | null> {
-        const config = this.config.typesafe!;
+        const config = this.config.systemOne!;
         const selected = config.evaluationModel;
         const model = this.model.getEvaluationModel(selected.providerName, selected.modelId);
         if (!model) {
-            this.ctx.yesimbot?.logging?.getLogger("[TypeSafe 接话判断]").warn?.("未找到所选评估模型，请检查 TypeSafe 提供商与评估能力配置。");
+            this.ctx.yesimbot?.logging?.getLogger("[System One 接话判断]").warn?.("未找到所选评估模型，请检查所选服务商与模型的评估能力配置。");
             return null;
         }
         const state = {
@@ -118,7 +118,7 @@ export class TypeSafeEvaluator {
         };
         let size = JSON.stringify(state).length;
         if (size > 16000) {
-            this.ctx.yesimbot?.logging?.getLogger("[TypeSafe 接话判断]").warn?.("评估输入超限（16000 字符），沿用普通意愿。");
+            this.ctx.yesimbot?.logging?.getLogger("[System One 接话判断]").warn?.("评估输入超限（16000 字符），沿用普通意愿。");
             return null;
         }
         if (config.historyLimit > 0) {
@@ -149,7 +149,7 @@ export class TypeSafeEvaluator {
         const { addressed, interested, others } = result.answers;
         const returnedModel = typeof result.model === "string" ? result.model.slice(0, 128) + (result.model.length > 128 ? "…" : "") : "未提供";
         this.ctx.yesimbot?.logging
-            ?.getLogger("[TypeSafe 接话判断]")
+            ?.getLogger("[System One 接话判断]")
             .info?.(
                 `[${selected.providerName}][${selected.modelId}] 评估结果 | 返回模型: ${JSON.stringify(returnedModel)} | 对我说: ${addressed.noul.toFixed(3)} | 兴趣匹配: ${interested.noul.toFixed(3)} | 对别人说: ${others.noul.toFixed(3)}`,
             );

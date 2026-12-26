@@ -83,7 +83,7 @@ export function apply(ctx: Context, config: Config) {
                 const node = resolveConfigPath(ctx, config, keys);
                 const replacement = parseConfigValue(ctx, node, value, keys);
                 data = Config(writeConfigValue(structuredClone(config), keys, replacement) as Config);
-                if (["providers", "modelGroups", "task", "topics", "typesafe", "extra"].includes(String(keys[0]))) {
+                if (["dynamicContext", "providers", "modelGroups", "task", "topics", "systemOne", "extra"].includes(String(keys[0]))) {
                     const existing = new Set(findModelConfigurationIssues(config).map(({ signature }) => signature));
                     const broken = findModelConfigurationIssues(data).find(({ signature }) => !existing.has(signature));
                     if (broken) {

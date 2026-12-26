@@ -374,7 +374,7 @@ it("does not abort another bot's active turn and permits a fresh turn after unmu
 
 it("skips assessment while muted and discards a pending assessment on mute", async () => {
     const f = replyFixture();
-    f.core.config.typesafe = {
+    f.core.config.systemOne = {
         mode: "adjust",
         evaluationModel: { providerName: "test", modelId: "test" },
         interests: "test",
