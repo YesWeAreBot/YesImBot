@@ -5,6 +5,7 @@ import type { LoggerService } from "../logger";
 import { conversationCid } from "../shared/utils/conversation-scope";
 import { WillingnessConfig } from "./config";
 import type { WillingnessCalculation } from "./decision-record";
+import { extractSessionMentions } from "./mention";
 import type { ReplyCategory } from "./reply-control";
 
 export interface MessageContext {
@@ -399,6 +400,19 @@ export class WillingnessManager {
         this.backgroundCredits.delete(chatId);
     }
 
+    public getTrackedKeys(): string[] {
+        return [
+            ...new Set([
+                ...this.willingnessScores.keys(),
+                ...this.lastMessageTimestamps.keys(),
+                ...this.lastDecayTimestamps.keys(),
+                ...this.decayParams.keys(),
+                ...this.participation.keys(),
+                ...this.backgroundCredits.keys(),
+            ]),
+        ];
+    }
+
     public resetAll(): void {
         this.willingnessScores.clear();
         this.lastMessageTimestamps.clear();
@@ -475,9 +489,7 @@ export class WillingnessManager {
             continuationGain,
             allowedCategories,
             content: session.content ?? "",
-            isMentioned: allowedCategories
-                ? session.elements?.some((e) => e.type === "at") || session.stripped.atSelf
-                : session.stripped.atSelf || session.elements?.some((e) => e.type === "at" && e.attrs.id === session.bot.selfId) || false,
+            isMentioned: allowedCategories ? extractSessionMentions(session).hasAny : extractSessionMentions(session).mentionsSelf,
             isQuote: allowedCategories
                 ? !!session.quote || !!session.elements?.some((e) => e.type === "quote")
                 : !!session.quote && session.quote?.user?.id === session.bot.selfId,

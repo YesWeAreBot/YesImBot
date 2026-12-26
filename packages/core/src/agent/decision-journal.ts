@@ -51,6 +51,8 @@ const reasons = new Set([
     "below_threshold",
     "busy",
     "debounce_replaced",
+    "deferred_queue_full",
+    "deferred_expired",
     "assessment_replaced",
     "pause",
     "resume",

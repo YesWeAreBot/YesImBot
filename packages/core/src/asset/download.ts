@@ -135,7 +135,11 @@ export async function downloadPublicMedia(input: string, limit: number, signal: 
         });
         try {
             const status = response.statusCode ?? 0;
-            if ([301, 302, 303, 307, 308].includes(status) && response.headers.location && !headers) {
+            if (
+                [301, 302, 303, 307, 308].includes(status) &&
+                response.headers.location &&
+                (!headers || Object.keys(headers).every((key) => key.toLowerCase() === "user-agent"))
+            ) {
                 url = new URL(response.headers.location, url);
                 continue;
             }

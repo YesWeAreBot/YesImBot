@@ -385,12 +385,20 @@ it("does not execute a tool from a complete frame followed by abnormal EOF", asy
     expect(executions).toBe(0);
 });
 
-for (const termination of [done, frame({}, "stop") + usageFrame, frame({}, "content_filter")]) {
+for (const termination of [done, frame({}, "stop") + usageFrame]) {
     it(`accepts a supported completion signal ${JSON.stringify(termination)}`, async () => {
         const { model } = fixture(() => sse(frame({ content: "reply" }) + termination));
         expect((await model.chat({ messages: [] })).text).toBe("reply");
     });
 }
+
+it("rejects a content_filter termination signal instead of accepting filtered streaming output", async () => {
+    const { model } = fixture(() => sse(frame({ content: "reply" }) + frame({}, "content_filter")));
+    await expect(model.chat({ messages: [] })).rejects.toMatchObject({
+        code: ErrorDefinitions.LLM.REQUEST_FAILED.code,
+        context: { finishReason: "content_filter" },
+    });
+});
 
 it("keeps a validator-approved early exit without an upstream finish frame", async () => {
     const { model } = fixture(() => sse(frame({ content: '{"answer":1}' })));

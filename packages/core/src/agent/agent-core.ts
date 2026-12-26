@@ -160,13 +160,19 @@ export class AgentCore extends YesImBotService<Config> {
     }
 
     private receiveStimulus(stimulus: TracedStimulus): void {
-        if (this.stopped || this.historyResetting(stimulus.session)) {
+        const currentGeneration = this.stimulusGeneration(stimulus);
+        if (
+            this.stopped ||
+            this.historyResetting(stimulus.session) ||
+            (stimulus.historyGeneration !== undefined && currentGeneration !== undefined && stimulus.historyGeneration !== currentGeneration)
+        ) {
             this.releaseDiscardedCompletion(stimulus);
             return;
         }
         const { session, type } = stimulus;
         const channelCid = replyKey(this.replyTarget(session));
-        if (this.historyTargets.size >= 1024 && !this.historyTargets.has(channelCid)) this.historyTargets.delete(this.historyTargets.keys().next().value!);
+        if (this.historyTargets.has(channelCid)) this.historyTargets.delete(channelCid);
+        else if (this.historyTargets.size >= 1024) this.historyTargets.delete(this.historyTargets.keys().next().value!);
         this.historyTargets.set(channelCid, {
             platform: session.platform,
             channelId: conversationChannelId(session)!,
@@ -174,7 +180,7 @@ export class AgentCore extends YesImBotService<Config> {
         });
         stimulus = {
             ...stimulus,
-            historyGeneration: this.stimulusGeneration(stimulus),
+            historyGeneration: stimulus.historyGeneration ?? currentGeneration,
             channelCid,
             decisionId: this.decisions?.begin(this.replyTarget(session), type, session.messageId),
         };
@@ -525,11 +531,17 @@ export class AgentCore extends YesImBotService<Config> {
         // Subscribe before service startup, but defer all decisions until ready.
         this.ctx.on("agent/stimulus", (stimulus, ownerId) => {
             if (this.stopped || !this.acceptsStimulus(stimulus, ownerId)) return;
-            if (this.historyResetting(stimulus.session)) {
-                this.resetStimuli.set(replyKey(this.replyTarget(stimulus.session)), { stimulus, ownerId, generation: this.stimulusGeneration(stimulus) });
+            const currentGeneration = this.stimulusGeneration(stimulus);
+            if (stimulus.historyGeneration !== undefined && currentGeneration !== undefined && stimulus.historyGeneration !== currentGeneration) {
+                this.releaseDiscardedCompletion(stimulus);
                 return;
             }
-            if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation: this.stimulusGeneration(stimulus) });
+            const generation = stimulus.historyGeneration ?? currentGeneration;
+            if (this.historyResetting(stimulus.session)) {
+                this.resetStimuli.set(replyKey(this.replyTarget(stimulus.session)), { stimulus, ownerId, generation });
+                return;
+            }
+            if (!this.stimulusReady) this.startupStimuli.push({ stimulus, ownerId, generation });
             else this.receiveStimulus(stimulus);
         });
         registerHistoryResetParticipant(ctx, {
@@ -568,33 +580,73 @@ export class AgentCore extends YesImBotService<Config> {
         );
     }
 
+    private parseTrackedChannelKey(key: string): { channelKey: string; platform: string; channelId: string } | undefined {
+        try {
+            const parsed = JSON.parse(key);
+            if (!Array.isArray(parsed) || parsed.length !== 3 || !parsed.every((item) => typeof item === "string")) return undefined;
+            if (parsed[1] === "topic") {
+                const inner = JSON.parse(parsed[0]);
+                if (Array.isArray(inner) && inner.length === 3 && inner.every((item) => typeof item === "string")) {
+                    return { channelKey: parsed[0], platform: inner[0], channelId: inner[2] };
+                }
+                return undefined;
+            }
+            return { channelKey: key, platform: parsed[0], channelId: parsed[2] };
+        } catch {
+            return undefined;
+        }
+    }
+
+    private matchesKeyScope(key: string, scope: HistoryResetScope): boolean {
+        if ("type" in scope && scope.type === "all") return true;
+        const target = this.historyTargets.get(key);
+        if (target) {
+            return !("type" in scope) ? target.platform === scope.platform && target.channelId === scope.channelId : target.channelType === scope.type;
+        }
+        const pendingSession = this.pendingAssessments.get(key)?.stimulus.session;
+        if (pendingSession) return this.matchesHistory(pendingSession, scope);
+        const parsed = this.parseTrackedChannelKey(key);
+        if (!parsed) return false;
+        if (!("type" in scope)) {
+            return parsed.platform === scope.platform && parsed.channelId === scope.channelId;
+        }
+        const knownType =
+            this.worldState?.l2_manager?.getChannelType?.({ platform: parsed.platform, channelId: parsed.channelId }) ??
+            (parsed.channelId.startsWith("private:") ? "private" : "guild");
+        return knownType === scope.type;
+    }
+
     private resetHistory(scope: HistoryResetScope): Promise<void> {
         const settling: Array<Promise<void>> = [];
         const all = "type" in scope && scope.type === "all";
         this.logging?.clearConversationReports?.((platform, channelId, isDirect) =>
             "type" in scope ? all || scope.type === (isDirect ? "private" : "guild") : platform === scope.platform && channelId === scope.channelId,
         );
+        const willingKeys = this.willing?.getTrackedKeys?.() ?? [];
+        const topicKeys = this.topics?.getTrackedKeys?.() ?? [];
         const keys = new Set([
             ...this.historyTargets.keys(),
             ...this.pendingAssessments.keys(),
             ...this.activeTurns.keys(),
             ...this.topicScores.keys(),
             ...this.continuationEpochs.keys(),
+            ...topicKeys,
+            ...willingKeys,
         ]);
         this.startupStimuli = this.startupStimuli.filter(({ stimulus }) => !this.matchesHistory(stimulus.session, scope));
         this.scheduler.cancelMatching((stimulus) => this.matchesHistory(stimulus.session, scope), "history_cleared");
+        const matchedChannelKeys = new Set<string>();
         for (const key of keys) {
-            const target = this.historyTargets.get(key);
-            const pendingSession = this.pendingAssessments.get(key)?.stimulus.session;
-            if (
-                !all &&
-                !(target
-                    ? !("type" in scope)
-                        ? target.platform === scope.platform && target.channelId === scope.channelId
-                        : target.channelType === scope.type
-                    : pendingSession && this.matchesHistory(pendingSession, scope))
-            )
-                continue;
+            if (!all && !this.matchesKeyScope(key, scope)) continue;
+            const parsed = this.parseTrackedChannelKey(key);
+            if (parsed && parsed.channelKey !== key) {
+                this.willing.reset(key);
+                matchedChannelKeys.add(parsed.channelKey);
+            } else {
+                matchedChannelKeys.add(key);
+            }
+        }
+        for (const key of matchedChannelKeys) {
             this.cancelAssessment(key, false, "history_cleared");
             const settlement = this.activeTurnSettlements.get(key);
             if (settlement) settling.push(settlement);

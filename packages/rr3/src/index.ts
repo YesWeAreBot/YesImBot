@@ -141,10 +141,11 @@ export default class RR3 {
     })
     async generateImage(args: Infer<{ prompt: string; orientation: string }>) {
         const totalTimer = new Timer();
+        const signal = this.createExecutionSignal(args.toolContext?.signal);
         this.ctx.logger.info(`开始执行 generateImage 任务, 提示词: "${args.prompt}"`);
 
         try {
-            this.ensureActive();
+            this.ensureActive(signal);
             // 根据 LLM 选择的 orientation 获取具体尺寸
             const dimensions = this.orientationPresets[args.orientation as keyof typeof this.orientationPresets];
             this.ctx.logger.info(`选择构图: ${args.orientation} (${dimensions.width}x${dimensions.height})`);
@@ -160,8 +161,10 @@ export default class RR3 {
             this.ctx.logger.debug("完整生成参数: %o", options);
 
             // --- 同步执行流程 ---
-            const secret = await this.getSecret(this.config.token);
-            const submission = await this.submitTask(options, secret);
+            const secret = await this.getSecret(this.config.token, signal);
+            this.ensureActive(signal);
+            const submission = await this.submitTask(options, secret, signal);
+            this.ensureActive(signal);
 
             if (!submission.task_id) {
                 throw new Error("任务提交失败，API 未返回 task_id");
@@ -170,9 +173,9 @@ export default class RR3 {
             this.ctx.logger.info(`任务提交成功 (Task ID: ${submission.task_id})，正在等待同步返回结果...`);
 
             // 直接调用 getTask 并等待其完成，因为 API 是同步阻塞的
-            const finalTask = await this.getTaskResult(submission.task_id);
+            const finalTask = await this.getTaskResult(submission.task_id, signal);
 
-            this.ensureActive();
+            this.ensureActive(signal);
             // 检查任务结果
             if (finalTask.code === 0 || finalTask.code === 200) {
                 if (!finalTask.image) {
@@ -183,8 +186,9 @@ export default class RR3 {
                     this.ctx.logger.warn("任务结果被标记为 NSFW");
                 }
                 const imageBuffer = Buffer.from(finalTask.image, "base64");
-                this.ensureActive();
+                this.ensureActive(signal);
                 const assetId = await this.assetService.create(imageBuffer, { filename: `rr3-${submission.task_id}.png` }, { session: args.session });
+                this.ensureActive(signal);
                 this.ctx.logger.info(`图片资源创建成功, Asset ID: ${assetId}`);
                 return Success(assetId);
             } else {
@@ -207,23 +211,30 @@ export default class RR3 {
         }
     }
 
-    private ensureActive() {
-        if (this.lifetime.signal.aborted) throw new Error("图片生成插件已停用");
+    private createExecutionSignal(toolSignal?: AbortSignal): AbortSignal {
+        return toolSignal ? AbortSignal.any([this.lifetime.signal, toolSignal]) : this.lifetime.signal;
     }
 
-    private async fetchWithHandling(url: string, options: RequestInit = {}): Promise<Response> {
-        this.ensureActive();
+    private ensureActive(signal: AbortSignal = this.lifetime.signal) {
+        if (this.lifetime.signal.aborted) throw new Error("图片生成插件已停用");
+        if (signal.aborted) throw signal.reason instanceof Error ? signal.reason : new Error("图片生成任务已取消或超时");
+    }
+
+    private async fetchWithHandling(url: string, options: RequestInit = {}, signal: AbortSignal = this.lifetime.signal): Promise<Response> {
+        const combinedSignal = options.signal ? AbortSignal.any([signal, options.signal]) : signal;
+        this.ensureActive(combinedSignal);
         const safeUrl = new URL(url);
         safeUrl.search = "";
         safeUrl.username = "";
         safeUrl.password = "";
         safeUrl.hash = "";
         this.ctx.logger.debug(`发起请求: ${options.method || "GET"} ${safeUrl}`);
-        const response = await fetch(url, { ...options, signal: this.lifetime.signal });
-        this.ensureActive();
+        const response = await fetch(url, { ...options, signal: combinedSignal });
+        this.ensureActive(combinedSignal);
 
         if (!response.ok) {
             const body = await response.text();
+            this.ensureActive(combinedSignal);
             let errorBody: unknown = body;
             try {
                 errorBody = JSON.parse(body);
@@ -235,10 +246,11 @@ export default class RR3 {
         return response;
     }
 
-    private async getPublicKey(): Promise<string> {
+    private async getPublicKey(signal: AbortSignal): Promise<string> {
         this.ctx.logger.debug("获取公钥...");
-        const response = await this.fetchWithHandling(`${this.config.endpoint}/v1/access/pub`);
+        const response = await this.fetchWithHandling(`${this.config.endpoint}/v1/access/pub`, {}, signal);
         const data = await response.json();
+        this.ensureActive(signal);
         return Buffer.from(data.pub, "base64").toString("utf8");
     }
 
@@ -251,24 +263,35 @@ export default class RR3 {
         }
     }
 
-    private async getSecret(token: string): Promise<string> {
-        const publicKey = await this.getPublicKey();
+    private async getSecret(token: string, signal: AbortSignal): Promise<string> {
+        const publicKey = await this.getPublicKey(signal);
+        this.ensureActive(signal);
         const salt = JSON.stringify({ timestamp: Date.now(), randomString: token });
         return this.encrypt(salt, publicKey);
     }
 
-    private async submitTask(args: GenerateArgs, secret: string): Promise<GenerateResult> {
+    private async submitTask(args: GenerateArgs, secret: string, signal: AbortSignal): Promise<GenerateResult> {
+        this.ensureActive(signal);
         this.ctx.logger.debug("向 API 提交 txt2img 任务...");
-        const response = await this.fetchWithHandling(`${this.config.endpoint}/v2/generate/txt2img?token=${encodeURIComponent(this.config.token)}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ args, secret }),
-        });
-        return response.json();
+        const response = await this.fetchWithHandling(
+            `${this.config.endpoint}/v2/generate/txt2img?token=${encodeURIComponent(this.config.token)}`,
+            {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ args, secret }),
+            },
+            signal,
+        );
+        const data = await response.json();
+        this.ensureActive(signal);
+        return data;
     }
 
-    private async getTaskResult(taskId: string): Promise<TaskResult> {
-        const response = await this.fetchWithHandling(`${this.config.endpoint}/v2/generate/task/${encodeURIComponent(taskId)}`);
-        return response.json();
+    private async getTaskResult(taskId: string, signal: AbortSignal): Promise<TaskResult> {
+        this.ensureActive(signal);
+        const response = await this.fetchWithHandling(`${this.config.endpoint}/v2/generate/task/${encodeURIComponent(taskId)}`, {}, signal);
+        const data = await response.json();
+        this.ensureActive(signal);
+        return data;
     }
 }

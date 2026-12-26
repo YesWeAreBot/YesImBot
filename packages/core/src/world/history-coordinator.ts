@@ -4,6 +4,7 @@ import type { HistoryChannelType, MessageData } from "./types";
 interface HistoryCoordination {
     channelTypes: Map<string, HistoryChannelType>;
     generations: Map<string, number>;
+    clearTimestamps: Map<string, number>;
     activeClears: Set<{ scope: SemanticMemoryScope; done: Promise<void> }>;
     pendingWrites: Set<{ target: MemoryTarget; done: Promise<unknown> }>;
     buffers: Set<WeakRef<Map<string, MessageData[]>>>;
@@ -31,6 +32,7 @@ export function historyCoordinator(database: object): HistoryCoordination {
         state = {
             channelTypes: new Map(),
             generations: new Map(),
+            clearTimestamps: new Map(),
             activeClears: new Set(),
             pendingWrites: new Set(),
             buffers: new Set(),
@@ -40,6 +42,8 @@ export function historyCoordinator(database: object): HistoryCoordination {
         };
         coordinators.set(database, state);
     }
+    // A hot reload can reuse a coordinator created before clear timestamps existed.
+    state.clearTimestamps ??= new Map();
     return state;
 }
 

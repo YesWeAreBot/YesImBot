@@ -150,7 +150,7 @@ it("applies configured deadline to a fixed chat model while retaining its capabi
         loggingStub(logger),
     );
     const service: any = Object.create(ModelService.prototype);
-    Object.assign(service, { ctx, logging: loggingStub(logger), getChatModel: () => model });
+    Object.assign(service, { chatModelSwitchers: new Map(), ctx, logging: loggingStub(logger), getChatModel: () => model });
     const selected = service.useChatModel("p", "m");
     expect(selected.config).toBe(model.config);
     expect(selected.isVisionModel()).toBe(false);

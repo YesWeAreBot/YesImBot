@@ -5,7 +5,8 @@ import { loggingStub } from "./helpers/yesimbot";
 
 afterEach(() => vi.useRealTimers());
 
-function setup() {
+function setup(options = {}) {
+    const observe = vi.fn<(s: any, stage: string, reason?: string) => void>();
     vi.useFakeTimers();
     const calls: any[] = [];
     let release!: () => void;
@@ -24,15 +25,16 @@ function setup() {
                 return task;
             },
         } as any,
-        { debounceMs: 10, prioritizeMentions: true, newMessageStrategy: "deferred", deferredProcessingTime: 100 } as any,
+        { debounceMs: 10, prioritizeMentions: true, newMessageStrategy: "deferred", deferredProcessingTime: 100, ...options } as any,
         async (stimulus: any) => {
             calls.push(stimulus);
             if (stimulus.id === "active") await active;
             if (stimulus.id === "done") await completion;
         },
         loggingStub(),
+        observe,
     );
-    return { scheduler, calls, release, releaseCompletion };
+    return { observe, scheduler, calls, release, releaseCompletion };
 }
 
 function stimulus(id: string, type = "user_message", channelCid = "bot:group") {
@@ -100,4 +102,54 @@ it.each(["cancel", "dispose"] as const)("clears pending reminder stimuli on %s",
     await vi.advanceTimersByTimeAsync(200);
     expect(f.calls.map((s) => s.id)).toEqual(["active"]);
     f.scheduler.dispose();
+});
+
+it("bounds deferred conversations, accepts replacements at capacity and releases cancelled slots", async () => {
+    const f = setup({ deferredQueueCapacity: 1 });
+    try {
+        for (const key of ["a", "b"]) f.scheduler.schedule(stimulus("active", "user_message", key));
+        await vi.advanceTimersByTimeAsync(10);
+        const send = (id: string, key: string) => f.scheduler.schedule(stimulus(id, "user_message", key));
+        send("first", "a");
+        send("mention", "a");
+        send("late", "a");
+        const blocked = stimulus("blocked", "user_message", "b");
+        f.scheduler.schedule(blocked);
+        expect(f.observe).toHaveBeenCalledWith(blocked, "skipped", "deferred_queue_full");
+        expect(f.observe).toHaveBeenCalledWith(expect.objectContaining({ id: "late" }), "skipped", "mention_priority");
+        f.scheduler.cancel("a", "muted");
+        send("accepted", "b");
+        f.release();
+        await vi.advanceTimersByTimeAsync(110);
+        expect(f.calls.map((s) => s.id)).toEqual(["active", "active", "accepted"]);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
+});
+it("expires during a stalled reply and does not let quiet-period resets extend the deadline", async () => {
+    const f = setup({ deferredMaxWaitSeconds: 1 });
+    try {
+        f.scheduler.schedule(stimulus("active"));
+        await vi.advanceTimersByTimeAsync(10);
+        const old = stimulus("old");
+        f.scheduler.schedule(old);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(f.observe).toHaveBeenCalledWith(old, "cancelled", "deferred_expired");
+        f.scheduler.schedule(stimulus("next"));
+        await vi.advanceTimersByTimeAsync(600);
+        const latest = stimulus("latest");
+        f.scheduler.schedule(latest);
+        await vi.advanceTimersByTimeAsync(950);
+        f.release();
+        await vi.advanceTimersByTimeAsync(20);
+        f.scheduler.noteUserMessage("bot:group");
+        await vi.advanceTimersByTimeAsync(150);
+        expect(f.observe).toHaveBeenCalledWith(latest, "cancelled", "deferred_expired");
+        expect(f.calls.map((s) => s.id)).toEqual(["active"]);
+        expect(f.scheduler.isBusy("bot:group")).toBe(false);
+    } finally {
+        f.release();
+        f.scheduler.dispose();
+    }
 });

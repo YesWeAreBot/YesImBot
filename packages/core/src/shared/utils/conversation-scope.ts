@@ -33,3 +33,14 @@ export function parseConversationChannelId(platform: string, channelId: string):
     }
     return { channelId };
 }
+
+/** Keep the persisted asset key stable while sharing the same isolation boundary with background tools. */
+export function conversationOwner(session: ConversationSession, selfId: string) {
+    return [
+        session.platform,
+        selfId,
+        session.isDirect ? "private" : "channel",
+        session.isDirect ? "" : (session.guildId ?? ""),
+        conversationChannelId(session),
+    ] as const;
+}

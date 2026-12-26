@@ -17,6 +17,7 @@ import { ContextLimitResult } from "./context-limit";
 import { IEmbedModel } from "./embed-model";
 import { EvaluationModel } from "./evaluation-model";
 import { ProviderFactoryRegistry } from "./factories";
+import { sanitizeCrossProtocolToolHistory } from "./native/shared";
 import { ProviderInstance } from "./provider-instance";
 import { getUsageLedger, UsageScope, withUsageScope } from "./usage";
 import { bindUsageOwner } from "./usage-owner";
@@ -111,9 +112,15 @@ class CircuitBreaker {
 export class ModelService extends YesImBotService<Config> {
     private readonly providerInstances = new Map<string, ProviderInstance>();
     private readonly chatGroupSwitchers = new Map<string, ChatModelSwitcher>();
+    private readonly chatModelSwitchers = new Map<string, { model: IChatModel; switcher: ChatModelSwitcher }>();
     private resolvedTasks = new Map<string, string | undefined>();
     private logger: Logger;
     public readonly usageOwner: { context: Context };
+    public readonly initializationError?: Error;
+
+    public get hasFatalConfigError(): boolean {
+        return !!this.initializationError && (this.config.providers?.length ?? 0) > 0;
+    }
 
     constructor(
         ctx: Context,
@@ -130,8 +137,9 @@ export class ModelService extends YesImBotService<Config> {
             this.initializeProviders();
             this.registerSchemas();
         } catch (error) {
-            this.logger.error(`模型服务初始化失败 | ${error.message}`);
-            ctx.notifier.create({ type: "danger", content: `模型服务初始化失败 | ${error.message}` });
+            this.initializationError = error instanceof Error ? error : new Error(String(error));
+            this.logger.error(`模型服务初始化失败 | ${this.initializationError.message}`);
+            ctx.notifier.create({ type: "danger", content: `模型服务初始化失败 | ${this.initializationError.message}` });
         }
     }
 
@@ -184,18 +192,28 @@ export class ModelService extends YesImBotService<Config> {
 
     /** Fixed selection with the same cancellation, timeout, retry and breaker policy as groups. */
     public useChatModel(providerName: string, modelId: string): IChatModel | null {
-        const model = this.getChatModel(providerName, modelId);
-        if (!model) return null;
-        const switcher = new ChatModelSwitcher(
-            this.ctx,
-            { name: `${providerName}/${modelId}`, models: [{ providerName, modelId }] },
-            () => model,
-            this.logging,
-        );
+        const key = JSON.stringify([providerName, modelId]);
+        let entry = this.chatModelSwitchers.get(key);
+        if (!entry) {
+            const model = this.getChatModel(providerName, modelId);
+            if (!model) return null;
+            const switcher = new ChatModelSwitcher(
+                this.ctx,
+                { name: `${providerName}/${modelId}`, models: [{ providerName, modelId }] },
+                () => model,
+                this.logging,
+            );
+            entry = { model, switcher };
+            this.chatModelSwitchers.set(key, entry);
+        } else if (!this.providerInstances.has(providerName)) {
+            this.chatModelSwitchers.delete(key);
+            return null;
+        }
+        const { model, switcher } = entry;
         return new Proxy(model, {
-            get(target, key) {
-                if (key === "chat") return switcher.chat.bind(switcher);
-                const value = Reflect.get(target, key, target);
+            get(target, prop) {
+                if (prop === "chat") return switcher.chat.bind(switcher);
+                const value = Reflect.get(target, prop, target);
                 return typeof value === "function" ? value.bind(target) : value;
             },
         });
@@ -245,10 +263,15 @@ export class ModelService extends YesImBotService<Config> {
             });
         }
 
+        const providerNames = new Set<string>();
         for (const [index, provider] of this.config.providers.entries()) {
             if (!provider || typeof provider.name !== "string" || !provider.name.trim() || !Array.isArray(provider.models) || !provider.models.length) {
                 throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`providers[${index}] 缺少提供商名称或模型列表`] });
             }
+            if (providerNames.has(provider.name)) {
+                throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`提供商名称重复: ${provider.name}`] });
+            }
+            providerNames.add(provider.name);
             for (const [modelIndex, model] of provider.models.entries()) {
                 if (!model || typeof model.modelId !== "string" || !model.modelId.trim()) {
                     throw new AppError(ErrorDefinitions.CONFIG.INVALID, { args: [`providers[${index}].models[${modelIndex}].modelId 缺少有效的模型 ID`] });
@@ -470,7 +493,11 @@ class RequestExecutor {
                 breaker?.release(generation!);
                 throw error;
             }
-            const result = await this.tryRequestWithModel(model, modelOptions, originalMessages).catch((error) => {
+            const sanitizedMessages = sanitizeCrossProtocolToolHistory(
+                originalMessages as any[],
+                model.config.providerProtocol ?? "chat-completions",
+            ) as ChatRequestOptions["messages"];
+            const result = await this.tryRequestWithModel(model, modelOptions, sanitizedMessages).catch((error) => {
                 breaker?.release(generation!);
                 throw error;
             });

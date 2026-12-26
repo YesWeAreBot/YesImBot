@@ -136,3 +136,84 @@ it("does not publish a scraper result that completes after disposal", async () =
     finish({ directResults: [], visualMatches: [], relatedSearches: [] });
     expect((await pending).status).toBe("error");
 });
+
+it("stops before paid SerpApi request when toolContext.signal aborts during image upload", async () => {
+    const f = fixture({
+        engine: "serpapi_reverse_image",
+        serpapi: { api_key: "serp-secret" },
+        uploader: { apiKey: "up-secret" },
+    });
+    const controller = new AbortController();
+    let releaseUpload!: () => void;
+    const uploadStarted = new Promise<void>((resolve) => {
+        network.fetch.mockImplementation(async (url: unknown) => {
+            const href = String(url);
+            if (href.includes("imgur.la")) {
+                resolve();
+                await new Promise<void>((done) => {
+                    releaseUpload = done;
+                });
+                return new Response(JSON.stringify({ status_code: 200, image: { url: "https://cdn.invalid/pic.png" } }), {
+                    status: 200,
+                    headers: { "content-type": "application/json" },
+                });
+            }
+            throw new Error(`Unexpected downstream call: ${href}`);
+        });
+    });
+
+    const pending = f.tools.searchImageSource({
+        image_id: "img-1",
+        method: "reverse",
+        toolContext: { signal: controller.signal },
+    } as any);
+
+    await uploadStarted;
+    controller.abort(new Error("core tool timeout"));
+    releaseUpload();
+
+    const res = await pending;
+    expect(res.status).toBe("error");
+    expect(network.fetch).toHaveBeenCalledTimes(1);
+    expect(String(network.fetch.mock.calls[0][0])).toContain("imgur.la");
+});
+
+it("closes active scraper page when toolContext.signal aborts without plugin disposal", async () => {
+    const f = fixture({ engine: "google_lens_scraper" });
+    const controller = new AbortController();
+    let started!: () => void;
+    let releaseViewport!: () => void;
+    let closed = false;
+    const entered = new Promise<void>((resolve) => {
+        started = resolve;
+    });
+    f.ctx.puppeteer.page = async () => ({
+        setViewport: async () => {
+            started();
+            await new Promise<void>((resolve) => {
+                releaseViewport = resolve;
+            });
+        },
+        close: async () => {
+            closed = true;
+        },
+        setUserAgent: async () => {
+            throw new Error("should not reach setUserAgent");
+        },
+        screenshot: async () => {
+            throw new Error("should not take screenshot on abort");
+        },
+    });
+
+    const pending = f.tools.searchImageSource({
+        image_id: "img-2",
+        method: "lens",
+        toolContext: { signal: controller.signal },
+    } as any);
+
+    await entered;
+    controller.abort(new Error("tool timeout"));
+    expect(closed).toBe(true);
+    releaseViewport();
+    expect((await pending).status).toBe("error");
+});

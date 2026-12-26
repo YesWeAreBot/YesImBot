@@ -6,6 +6,7 @@ import { executeClaimTool, visibleClaims } from "./claim-tools";
 import type { ClaimChange } from "./claims";
 import { describePeopleCommand, parsePeopleProfile } from "./command-help";
 import { identityWarning, renderPeople } from "./context";
+import { registerContinuityModels } from "./continuity";
 import { PersonHistoryReset, readPersonAction } from "./history-reset";
 import { personToolContract } from "./person-tool-schema";
 import type { ProfileDocument } from "./profile";
@@ -235,7 +236,21 @@ function candidate(p: Proposal | LinkProposal) {
 }
 
 export function apply(ctx: Context, config: Config) {
-    if (!config.enabled || config.mode === "off") return;
+    if (!config.enabled || config.mode === "off") {
+        if (!ctx.database || !ctx.model) return;
+        registerModels(ctx);
+        registerSummaryQueueModels(ctx);
+        registerContinuityModels(ctx);
+        const reset = new PersonHistoryReset(ctx);
+        reset.install(
+            new PersonStore(ctx.database, "review", { domain: reset.domain }),
+            undefined,
+            () => "",
+            false,
+            () => {},
+        );
+        return;
+    }
     const deps = ctx as unknown as Dependencies;
     if (deps.yesimbot.world.capabilities?.beforeUserStimulus !== 1 || deps.yesimbot.tool.capabilities?.trustedToolSession !== 1) {
         throw new Error("人物记忆需要 YesImBot 3.0.4 或包含 beforeUserStimulus v1 与 trustedToolSession v1 能力的源码核心，请升级核心后重新启用插件");
@@ -246,7 +261,8 @@ export function apply(ctx: Context, config: Config) {
         return applySharedMemory(ctx, config);
     }
     registerModels(ctx);
-    if (config.modelGroup) registerSummaryQueueModels(ctx);
+    registerSummaryQueueModels(ctx);
+    registerContinuityModels(ctx);
     const reset = new PersonHistoryReset(ctx);
     const logger = ctx.logger(name),
         store = new PersonStore(ctx.database, config.mode, { domain: reset.domain, active: () => active && reset.available() });

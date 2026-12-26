@@ -11,15 +11,18 @@ export interface RawRecallOptions {
     start?: string;
     end?: string;
     userId?: string;
+    latest?: boolean;
     offset?: number;
     limit?: number;
 }
 
 /** 将可选的日期或时间字符串解析为 Date，非法日期抛错。 */
-function parseRecallDate(value?: string) {
+export function parseRecallDate(value?: string, end = false) {
     if (value === undefined) return undefined;
     const result = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
     if (/^\d{4}-\d{2}-\d{2}$/.test(value) && diaryDateKey(result) !== value) throw new Error("召回日期无效");
+    if (!Number.isFinite(result.getTime())) throw new Error("召回日期无效");
+    if (end && /^\d{4}-\d{2}-\d{2}$/.test(value)) result.setHours(23, 59, 59, 999);
     return result;
 }
 
@@ -34,9 +37,8 @@ export async function recallRawPage(db: Context["database"], target: { platform:
         throw new Error("召回分页须为非负位置、1–20 条");
     if (options.query !== undefined && (typeof options.query !== "string" || options.query.length > 160)) throw new Error("关键词最长 160 字");
     const start = parseRecallDate(options.start),
-        end = parseRecallDate(options.end);
-    if (end && /^\d{4}-\d{2}-\d{2}$/.test(options.end ?? "")) end.setHours(23, 59, 59, 999);
-    if ([start, end].some((d) => d && !Number.isFinite(d.getTime())) || (start && end && start > end)) throw new Error("召回日期无效");
+        end = parseRecallDate(options.end, true);
+    if (start && end && start > end) throw new Error("召回日期无效");
     const query: any = { platform: target.platform, channelId: target.channelId };
     if (options.id) query.id = options.id;
     if (options.query?.trim()) query.content = { $regex: new RegExp(options.query.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i") };
@@ -53,7 +55,13 @@ export async function recallRawPage(db: Context["database"], target: { platform:
         }
     }
     const table = kind === "messages" ? TableName.Messages : kind === "l2" ? TableName.L2Chunks : TableName.L3Diaries;
-    const sort: any = kind === "messages" ? { timestamp: "asc", id: "asc" } : kind === "l2" ? { startTimestamp: "asc", id: "asc" } : { date: "asc", id: "asc" };
+    const direction = options.latest ? "desc" : "asc";
+    const sort: any =
+        kind === "messages"
+            ? { timestamp: direction, id: direction }
+            : kind === "l2"
+              ? { startTimestamp: direction, id: direction }
+              : { date: direction, id: direction };
     const l2Fields = ["id", "platform", "channelId", "content", "participantIds", "startTimestamp", "endTimestamp"] as const;
     const rows =
         kind === "l2"

@@ -12,6 +12,7 @@ import { BaseModel, formatModelIdentity } from "./base-model";
 import { ModelAbility, ModelConfig } from "./config";
 import { parseContextLimit } from "./context-limit";
 import { observeModelReportRequest, withModelConversationReport } from "./conversation-capture";
+import { getNativeFetchProtocol } from "./native-fetch";
 import { StreamDiagnostics } from "./stream-diagnostics";
 import { observeUsageFetch, withUsageScope } from "./usage";
 import type { UsageOwner } from "./usage-owner";
@@ -82,7 +83,13 @@ export class ChatModel extends BaseModel implements IChatModel {
         logging: LoggerService,
         usageOwner?: UsageOwner,
     ) {
-        super(ctx, modelConfig, `[聊天模型] ${formatModelIdentity(modelConfig)}`, logging);
+        const resolvedProtocol = modelConfig.providerProtocol ?? getNativeFetchProtocol(fetch);
+        super(
+            ctx,
+            resolvedProtocol && !modelConfig.providerProtocol ? { ...modelConfig, providerProtocol: resolvedProtocol } : modelConfig,
+            `[聊天模型] ${formatModelIdentity(modelConfig)}`,
+            logging,
+        );
         this.fetch = observeUsageFetch(ctx, { provider: modelConfig.providerName ?? "未知", model: this.id, purpose: "对话" }, fetch, usageOwner);
         this.parseCustomParameters();
     }
@@ -241,10 +248,10 @@ export class ChatModel extends BaseModel implements IChatModel {
             const choice = data.choices?.[0];
             if (!choice?.message) throw new Error("模型未返回有效回复");
             const message = choice.message;
-            if (choice.finish_reason === "length" || choice.finish_reason === "content_filter") {
+            if (isRejectedFinishReason(choice.finish_reason)) {
                 throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
                     args: [`模型响应异常结束：${choice.finish_reason}`],
-                    context: { finishReason: choice.finish_reason },
+                    context: { finishReason: normalizeFinishReason(choice.finish_reason) ?? choice.finish_reason },
                 });
             }
             const calls = rawToolCalls(message.tool_calls ?? []);
@@ -259,10 +266,10 @@ export class ChatModel extends BaseModel implements IChatModel {
             result = { ...step, messages: [message], steps: [step] } as GenerateTextResult;
         } else {
             result = await generateText(chatOptions);
-            if (result.finishReason === "length" || result.finishReason === "content_filter") {
+            if (isRejectedFinishReason(result.finishReason)) {
                 throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
                     args: [`模型响应异常结束：${result.finishReason}`],
-                    context: { finishReason: result.finishReason },
+                    context: { finishReason: normalizeFinishReason(result.finishReason) ?? result.finishReason },
                 });
             }
         }
@@ -433,10 +440,10 @@ export class ChatModel extends BaseModel implements IChatModel {
                 } finally {
                     reader.releaseLock();
                 }
-                if (completion.finishReason === "length" || completion.finishReason === "content_filter") {
+                if (isRejectedFinishReason(completion.finishReason)) {
                     throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
                         args: [`模型响应异常结束：${completion.finishReason}`],
-                        context: { finishReason: completion.finishReason },
+                        context: { finishReason: normalizeFinishReason(completion.finishReason) ?? completion.finishReason },
                     });
                 }
                 finalToolCalls = completion.rawCalls();
@@ -552,10 +559,10 @@ export class ChatModel extends BaseModel implements IChatModel {
             }
         }
 
-        if (finalFinishReason === "length") {
+        if (isRejectedFinishReason(finalFinishReason)) {
             throw new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
                 args: [`模型响应异常结束：${finalFinishReason}`],
-                context: { finishReason: finalFinishReason },
+                context: { finishReason: normalizeFinishReason(finalFinishReason) ?? finalFinishReason },
             });
         }
 
@@ -650,6 +657,19 @@ export class ChatModel extends BaseModel implements IChatModel {
         this.logger.error(`🛑 [错误] 未知或网络错误 | ${error?.message ?? "无异常描述"}`);
         throw new AppError(ErrorDefinitions.NETWORK.REQUEST_FAILED, { cause: error, context });
     }
+}
+
+const REJECTED_FINISH_REASONS = new Set(["length", "content_filter", "safety", "recitation", "blocklist", "prohibited_content", "spii", "refusal"]);
+
+export function normalizeFinishReason(reason: unknown): string | undefined {
+    if (typeof reason !== "string") return undefined;
+    const normalized = reason.trim().toLowerCase().replace(/-/g, "_");
+    return normalized || undefined;
+}
+
+export function isRejectedFinishReason(reason: unknown): boolean {
+    const normalized = normalizeFinishReason(reason);
+    return normalized !== undefined && REJECTED_FINISH_REASONS.has(normalized);
 }
 
 function rawToolCalls(calls: any[]): CompletionToolCall[] {

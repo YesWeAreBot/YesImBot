@@ -2,6 +2,7 @@ import type { Session } from "koishi";
 
 import type { ReplyTarget } from "../contracts/reply-turn";
 import { conversationChannelId } from "../shared/utils/conversation-scope";
+import { extractSessionMentions } from "./mention";
 
 export type { ReplyTarget } from "../contracts/reply-turn";
 
@@ -21,7 +22,7 @@ export function replyKey(target: ReplyTarget): string {
 }
 export function messageCategories(session: Session): ReplyCategory[] {
     const categories: ReplyCategory[] = ["text"];
-    if (session.stripped?.atSelf || session.elements?.some((e) => e.type === "at")) categories.push("at");
+    if (extractSessionMentions(session).hasAny) categories.push("at");
     if (session.quote || session.elements?.some((e) => e.type === "quote")) categories.push("quote");
     if (session.isDirect) categories.push("direct");
     return categories;
@@ -77,6 +78,7 @@ export class ReplyControl {
             this.rules.delete(id);
             this.invalidate(target, "expired");
             void this.enqueue(async () => {
+                if (this.rules.has(id)) return;
                 await this.storage.remove(id);
                 await this.record(target, "expired", rule);
             }).catch(this.backgroundError);
@@ -101,28 +103,35 @@ export class ReplyControl {
         if (blocked.some((c) => c !== "all" && !REPLY_CATEGORIES.includes(c as ReplyCategory))) throw new Error("无效的抑制类别");
         if (duration !== null && (!Number.isFinite(duration) || duration <= 0 || !Number.isSafeInteger(this.now() + duration)))
             throw new Error("无效的暂停时长");
-        const reason = this.get(target) ? "replace" : "pause";
+
         const rule: ReplyRule = {
             ...target,
             id: replyKey(target),
             blocked: [...new Set(blocked)],
             expiresAt: duration === null ? null : this.now() + duration,
         };
-        this.rules.set(rule.id, rule);
-        this.invalidate(target, reason);
         await this.enqueue(async () => {
+            const reason = this.peek(target) ? "replace" : "pause";
             await this.storage.save(rule);
+            this.rules.set(rule.id, rule);
+            this.invalidate(target, reason);
             await this.record(target, reason, rule, actor);
         });
     }
     public async resume(target: ReplyTarget, actor?: ReplyActor): Promise<boolean> {
-        const rule = this.get(target);
-        this.rules.delete(replyKey(target));
-        this.invalidate(target, "resume");
+        let removed = false;
         await this.enqueue(async () => {
-            await this.storage.remove(replyKey(target));
+            const id = replyKey(target);
+            const rule = this.get(target);
+            if (!rule) return;
+            await this.storage.remove(id);
+            if (this.rules.get(id) === rule) {
+                this.rules.delete(id);
+            }
+            this.invalidate(target, "resume");
+            removed = true;
             await this.record(target, "resume", rule, actor);
         });
-        return !!rule;
+        return removed;
     }
 }

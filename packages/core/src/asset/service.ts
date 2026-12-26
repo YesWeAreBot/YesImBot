@@ -14,7 +14,7 @@ import { TableName } from "../shared/constants";
 import { AppError, ErrorDefinitions } from "../shared/errors";
 import { YesImBotService } from "../shared/service";
 import { formatSize, getMimeType, truncate } from "../shared/utils";
-import { conversationChannelId } from "../shared/utils/conversation-scope";
+import { conversationOwner } from "../shared/utils/conversation-scope";
 import { downloadPublicMedia, readMediaStream, safeMediaFilename } from "./download";
 import { LocalStorageDriver } from "./drivers/local";
 import { assertImageBudget } from "./image-budget";
@@ -34,15 +34,7 @@ interface AssetTransformOptions {
 
 function assetScope(session?: AssetSession): string | undefined {
     if (!session?.bot?.selfId || !session.channelId) return;
-    const channelId = conversationChannelId(session);
-    if (!channelId) return;
-    return JSON.stringify([
-        session.platform,
-        session.bot.selfId,
-        session.isDirect ? "private" : "channel",
-        session.isDirect ? "" : (session.guildId ?? ""),
-        channelId,
-    ]);
+    return JSON.stringify(conversationOwner(session, session.bot.selfId));
 }
 
 type PreparedAsset = { id: string; persisted: Promise<string> };

@@ -45,6 +45,7 @@
     "yakumo-vitest": "^1.3.3"
   },
   "resolutions": {
+    "@koishijs/client/vite": "npm:6.4.6",
     "cross-spawn": "^7.1.1",
     "js-yaml@npm:4.1.0": "npm:4.3.2",
     "tinypool@npm:2.1.0": "npm:2.1.2",

@@ -14,7 +14,7 @@ import type { LoggerService } from "../logger";
 import { withConversationLog } from "../logger/conversation";
 import { isConversationReportEnabled, recordConversationReport } from "../logger/conversation-report";
 import { ChatModelSwitcher } from "../model";
-import type { ValidationOptions } from "../model/chat-model";
+import { isRejectedFinishReason, type ValidationOptions } from "../model/chat-model";
 import { withUsageScope } from "../model/usage";
 import { PromptService } from "../prompt";
 import { systemPromptRenderers } from "../prompt/model-prompt";
@@ -534,7 +534,6 @@ export class HeartbeatProcessor {
                     requestPurpose: "主对话",
                     messages,
                     abortSignal: turnSignal,
-                    stream: true,
                     validation: {
                         format: "json",
                         validator: (text, final) => {
@@ -595,6 +594,14 @@ export class HeartbeatProcessor {
      * 解析并验证来自LLM的响应
      */
     private parseAndValidateResponse(llmRawResponse: GenerateTextResult, cid: string, reportError = true): Omit<AgentResponse, "observations"> | null {
+        if (isRejectedFinishReason(llmRawResponse.finishReason)) {
+            const finishError = new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
+                args: [`模型响应异常结束：${llmRawResponse.finishReason}`],
+                context: { finishReason: llmRawResponse.finishReason, cid },
+            });
+            if (reportError) handleError(this.logger, finishError, `解析LLM响应时 (CID: ${cid})`);
+            return null;
+        }
         const errorContext = {
             rawResponse: llmRawResponse.text,
             cid,
@@ -705,7 +712,7 @@ export class HeartbeatProcessor {
                 nativeToolCallingFallback: {
                     messages: fallbackMessages ?? messages,
                     abortSignal: replyTurnSignal(),
-                    stream: this.config.streamAction !== false,
+                    // Transport follows each selected model, just like the primary JSON request.
                     validation: this.createJsonValidation(session, this.contextBuilder.getAttachedImageIds?.(messages) ?? []),
                 },
                 tools,

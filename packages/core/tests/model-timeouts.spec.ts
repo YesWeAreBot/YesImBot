@@ -130,7 +130,8 @@ it("clears the streaming first-token timer after receiving content", async () =>
 });
 
 it("keeps the streaming total timeout after receiving content", async () => {
-    const { switcher } = fixture(true, 0.025, 0.04, 0, 100);
+    // Keep first-token < total < stream tail, with scheduling headroom on busy CI runners.
+    const { switcher } = fixture(true, 0.25, 0.4, 0, 1000);
     try {
         await switcher.chat({ messages: [] });
         throw new Error("The overdue stream incorrectly succeeded");

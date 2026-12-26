@@ -2,6 +2,7 @@ import type { Session } from "koishi";
 
 import type { ConversationStateResult } from "../world/conversation-state";
 import type { ContinuationConfig } from "./config";
+import { extractSessionMentions } from "./mention";
 
 export interface ContinuationMatch {
     mode: "trigger" | "willingness";
@@ -26,7 +27,8 @@ export function matchContinuation(
     if (!Number.isFinite(registered) || !Number.isFinite(duration) || duration < 1) return;
     const expiresAt = Math.min(waiting.expiresAt, registered + duration * 1000);
     if (!Number.isFinite(expiresAt) || now < registered || now >= expiresAt || !state.sourceMessageIds.length) return;
-    const otherMention = session.elements?.some((element) => element.type === "at" && element.attrs.id !== session.selfId);
+    const mentions = extractSessionMentions(session);
+    const otherMention = mentions.mentionsOther || mentions.mentionsAll;
     const otherQuote = session.quote?.user?.id && session.quote.user.id !== session.selfId;
     if (otherMention || otherQuote) return;
     return { mode: config.mode, revision: state.revision, registeredAt: state.updatedAt, expiresAt, sourceMessageIds: [...state.sourceMessageIds] };

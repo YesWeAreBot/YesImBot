@@ -220,6 +220,10 @@ export class TopicManager {
         if (state) this.onReset?.(channelKey);
     }
 
+    public getTrackedKeys(): string[] {
+        return [...this.states.keys()];
+    }
+
     public resetAll(): void {
         for (const key of this.states.keys()) this.reset(key);
     }

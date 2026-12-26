@@ -58,7 +58,19 @@ const definitions: CategoryDefinition[] = [
         "对话与回复",
         [
             ["scope", "响应范围与唤醒", ["allowedChannels", "prioritizeMentions", "debounceMs"]],
-            ["reply-flow", "新消息策略与对话连续性", ["newMessageStrategy", "deferredProcessingTime", "replySuppression", "participation", "continuation"]],
+            [
+                "reply-flow",
+                "新消息策略与对话连续性",
+                [
+                    "newMessageStrategy",
+                    "deferredProcessingTime",
+                    "deferredQueueCapacity",
+                    "deferredMaxWaitSeconds",
+                    "replySuppression",
+                    "participation",
+                    "continuation",
+                ],
+            ],
             ["willingness", "意愿模型与话题权重", ["base", "attribute", "interest", "lifecycle", "topics"]],
             ["typesafe", "TypeSafe 接话判断", ["typesafe"]],
             ["typing", "发送节奏与送达超时", []],

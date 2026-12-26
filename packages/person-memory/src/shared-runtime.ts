@@ -28,9 +28,9 @@ const boundedData = (value: unknown, size: number) => {
     return escaped.length > size ? escaped.slice(0, size) + "…（内容已截断）" : escaped;
 };
 const isUuid = (value: string) => /^[0-9a-f]{8}-[0-9a-f-]{27}$/i.test(value);
-const refOf = (session: Session, ref: string) => {
+export const resolveSharedRef = async (store: Pick<PersonStore, "find">, scope: string, session: Session, ref: string) => {
     if (typeof ref !== "string" || !ref.trim()) throw new Error("请提供账号 ID 或人物 UUID");
-    if (isUuid(ref)) return ref;
+    if (isUuid(ref) && !(await store.find(scope, accountRef(session.platform, ref)))) return ref;
     if (ref.startsWith("[")) {
         const pair = JSON.parse(ref);
         if (!Array.isArray(pair) || pair.length !== 2 || pair.some((x) => typeof x !== "string" || !x)) throw new Error("跨平台账号须为 [平台,账号ID]");
@@ -70,7 +70,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
         toolService = deps.yesimbot.tool,
         logger = ctx.logger("shared-memory");
     registerModels(ctx);
-    if (config.modelGroup) registerSummaryQueueModels(ctx);
+    registerSummaryQueueModels(ctx);
     registerContinuityModels(ctx);
     const reset = new PersonHistoryReset(ctx);
     let active = true;
@@ -241,10 +241,11 @@ export function applySharedMemory(ctx: Context, config: Config) {
     };
     const recallImpl = async (session: Session, args: { query: string; account_id?: string; start?: string; end?: string; limit?: number }) => {
         const { scope } = await assertEnabled(session);
-        const start = args.start === undefined ? undefined : Date.parse(args.start),
-            end = args.end === undefined ? undefined : Date.parse(args.end);
-        if ([start, end].some((n) => n !== undefined && !Number.isFinite(n))) throw new Error("回忆日期格式无效");
-        const found = args.account_id ? await store.find(scope, refOf(session, args.account_id)) : undefined;
+        const parseDate = core.parseRecallDate ?? legacyRecallDate;
+        const start = parseDate(args.start)?.getTime(),
+            end = parseDate(args.end, true)?.getTime();
+        if (start !== undefined && end !== undefined && start > end) throw new Error("回忆日期格式无效");
+        const found = args.account_id ? await store.find(scope, await resolveSharedRef(store, scope, session, args.account_id)) : undefined;
         if (args.account_id && !found) throw new Error("共同域查无此人");
         const targets = await targetsFor(session, scope);
         const sourceResult = await memories.recall(scope, {
@@ -452,14 +453,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
             state = await modeOf(scope);
         if (state.settings.mode === "off" || !active) return "";
         const recent = view.WORLD_STATE?.l1_working_memory;
-        const ids = [
-            ...new Set<string>(
-                [
-                    session.userId,
-                    ...[...(recent?.new_events || []), ...(recent?.processed_events || [])].filter((e) => e.type === "message").map((e) => e.sender?.id),
-                ].filter(Boolean),
-            ),
-        ].slice(0, 6);
+        const ids = recentPeople(session.userId, session.selfId, recent);
         const profileTargets = await targetsFor(session, scope);
         const allowProfileScene = (scene: { key: string; platform: string; selfId: string; channelId: string }) =>
             profileSceneAllowed(scene, profileTargets, session);
@@ -596,7 +590,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
                     const result = await executeClaimTool(args, {
                         store: writingStore(session),
                         scope,
-                        ref: refOf(session, args.account_id),
+                        ref: await resolveSharedRef(store, scope, session, args.account_id),
                         active: activeRequest,
                         allowClaim: (claim) =>
                             !claim.scene ||
@@ -630,7 +624,9 @@ export function applySharedMemory(ctx: Context, config: Config) {
                         catalogRequest({
                             ...args,
                             action: args.action,
-                            account_ids: args.account_ids?.map((ref: string) => refOf(session, ref)),
+                            account_ids: args.account_ids
+                                ? await Promise.all(args.account_ids.map((ref: string) => resolveSharedRef(store, scope, session, ref)))
+                                : undefined,
                         }),
                         () => store.read(scope),
                         () => current(),
@@ -661,7 +657,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
                     await ensureCurrent(targets);
                     return success(projected.filter((p) => p.name.includes(args.query) || p.profile.includes(args.query)).slice(0, 5));
                 }
-                const ref = refOf(args.session, args.account_id),
+                const ref = await resolveSharedRef(store, scope, args.session, args.account_id),
                     found = await store.find(scope, ref);
                 if (!found) throw new Error("共同域查无此人");
                 if (args.action === "read") {
@@ -832,7 +828,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
             .map((p) => ({ id: p.id, name: p.name, revision: p.revision, locked: p.locked })),
     );
     command("people.show <ref:string>", "查看人物画像、版本与账号关联", async (s, _w, scope, [ref]) => {
-        const found = await store.find(scope, refOf(s, ref));
+        const found = await store.find(scope, await resolveSharedRef(store, scope, s, ref));
         if (!found)
             throw new Error(
                 "共同域查无此账号 ID 或人物 UUID；不支持用昵称查询。先执行 people.list 获取编号，例如 people.show 123456；详细说明见 people.show -h。",
@@ -841,26 +837,32 @@ export function applySharedMemory(ctx: Context, config: Config) {
     });
     command("people.create <name:text>", "建立共同人物档案", async (s, w, scope, [name]) => w.create(scope, name, actor(s)));
     command("people.edit <ref:string> <profile:text>", "人工纠正完整画像", async (s, w, scope, [ref, profile], options) =>
-        w.setProfile(scope, refOf(s, ref), parsePeopleProfile(profile, options?.format), actor(s)),
+        w.setProfile(scope, await resolveSharedRef(store, scope, s, ref), parsePeopleProfile(profile, options?.format), actor(s)),
     );
     command("people.edit_json <ref:string> <profile:text>", "人工纠正完整结构画像（也可用 people.edit --format json）", async (s, w, scope, [ref, profile]) =>
-        w.setProfile(scope, refOf(s, ref), parsePeopleProfile(profile, "json"), actor(s)),
+        w.setProfile(scope, await resolveSharedRef(store, scope, s, ref), parsePeopleProfile(profile, "json"), actor(s)),
     );
-    command("people.rename <ref:string> <name:text>", "修改共同称呼", async (s, w, scope, [ref, name]) => w.rename(scope, refOf(s, ref), name, actor(s)));
-    command("people.clear <ref:string>", "清空画像，保留来源与审计", async (s, w, scope, [ref]) => w.setProfile(scope, refOf(s, ref), "", actor(s)));
+    command("people.rename <ref:string> <name:text>", "修改共同称呼", async (s, w, scope, [ref, name]) =>
+        w.rename(scope, await resolveSharedRef(store, scope, s, ref), name, actor(s)),
+    );
+    command("people.clear <ref:string>", "清空画像，保留来源与审计", async (s, w, scope, [ref]) =>
+        w.setProfile(scope, await resolveSharedRef(store, scope, s, ref), "", actor(s)),
+    );
     command("people.bind <account:string> <target:string> [confidence:number]", "纠正账号归属", async (s, w, scope, [account, target, confidence = 1]) =>
-        w.bind(scope, refOf(s, account), refOf(s, target), confidence, actor(s)),
+        w.bind(scope, await resolveSharedRef(store, scope, s, account), await resolveSharedRef(store, scope, s, target), confidence, actor(s)),
     );
     command("people.split <account:string> <name:text>", "拆分认错的账号", async (s, w, scope, [account, name]) =>
-        w.split(scope, refOf(s, account), name, actor(s)),
+        w.split(scope, await resolveSharedRef(store, scope, s, account), name, actor(s)),
     );
-    command("people.unbind <account:string>", "解除账号关联", async (s, w, scope, [account]) => w.unbind(scope, refOf(s, account), actor(s)));
+    command("people.unbind <account:string>", "解除账号关联", async (s, w, scope, [account]) =>
+        w.unbind(scope, await resolveSharedRef(store, scope, s, account), actor(s)),
+    );
     command("people.merge <from:string> <into:string>", "合并共同人物并标为待复核", async (s, w, scope, [from, into]) =>
-        w.merge(scope, refOf(s, from), refOf(s, into), actor(s)),
+        w.merge(scope, await resolveSharedRef(store, scope, s, from), await resolveSharedRef(store, scope, s, into), actor(s)),
     );
     for (const locked of [true, false])
         command(`people.${locked ? "lock" : "unlock"} <ref:string>`, locked ? "锁定画像和自动关联" : "解除锁定", async (s, w, scope, [ref]) =>
-            w.lock(scope, refOf(s, ref), locked, actor(s)),
+            w.lock(scope, await resolveSharedRef(store, scope, s, ref), locked, actor(s)),
         );
     command("people.mode [mode:string]", "查看或设置模式：off 完全关闭、review 管理员维护、auto 自动维护", async (s, w, scope, [mode]) => {
         if (mode === undefined || !["off", "review", "auto"].includes(mode)) {
@@ -878,7 +880,9 @@ export function applySharedMemory(ctx: Context, config: Config) {
             if (paused) await worker.cancel(scope);
             return `维护${paused ? "已暂停" : "已恢复"}`;
         });
-    command("people.sources <account:string>", "查看有原始定位的近期证据", async (s, _w, scope, [account]) => store.sources(scope, refOf(s, account), 10));
+    command("people.sources <account:string>", "查看有原始定位的近期证据", async (s, _w, scope, [account]) =>
+        store.sources(scope, await resolveSharedRef(store, scope, s, account), 10),
+    );
     command("people.pending [id:string]", "查看待审候选", async (_s, _w, scope, [id]) => {
         const state = await store.read(scope),
             all = { ...state.proposals, ...state.linkProposals };
@@ -893,7 +897,7 @@ export function applySharedMemory(ctx: Context, config: Config) {
         if (options.account && options.person) throw new Error("账号与人物筛选请二选一");
         return store.history(scope, 10, {
             offset: (Math.max(1, options.page || 1) - 1) * 10,
-            userId: options.account ? refOf(s, options.account) : undefined,
+            userId: options.account ? await resolveSharedRef(store, scope, s, options.account) : undefined,
             personId: options.person,
             action: options.action,
         });
@@ -904,10 +908,12 @@ export function applySharedMemory(ctx: Context, config: Config) {
         return "已撤销；人物与关联版本继续递增";
     });
     command("people.archive <ref:string> [revision:natural]", "预览或按版本归档档案", async (s, w, scope, [ref, revision]) => {
-        if (revision === undefined) return store.find(scope, refOf(s, ref));
-        return w.archive(scope, refOf(s, ref), actor(s), revision);
+        if (revision === undefined) return store.find(scope, await resolveSharedRef(store, scope, s, ref));
+        return w.archive(scope, await resolveSharedRef(store, scope, s, ref), actor(s), revision);
     });
-    command("people.summarize <account:string>", "触发有来源和版本约束的总结", async (s, _w, scope, [account]) => worker.summarize(scope, refOf(s, account)));
+    command("people.summarize <account:string>", "触发有来源和版本约束的总结", async (s, _w, scope, [account]) =>
+        worker.summarize(scope, await resolveSharedRef(store, scope, s, account)),
+    );
     command("people.recall <query:text>", "按关键词翻查配置允许的旧经历", async (s, _w, _scope, [query]) => recall(s, { query }));
     command("people.import", "将当前场景旧档案导入共同域；不覆盖已有画像", async (s, w, scope) => {
         const oldStore = new PersonStore(ctx.database, "review"),
@@ -948,4 +954,37 @@ export function applySharedMemory(ctx: Context, config: Config) {
         });
         await Promise.allSettled([...pending, stopped]);
     });
+}
+
+type RecentEvent = { type: string; sender?: { id?: string } };
+export function recentPeople(
+    userId: string | undefined,
+    selfId: string | undefined,
+    recent?: { processed_events?: RecentEvent[]; new_events?: RecentEvent[] },
+) {
+    return [
+        ...new Set<string>(
+            [
+                userId,
+                ...[...(recent?.processed_events || []), ...(recent?.new_events || [])]
+                    .reverse()
+                    .filter((e) => e.type === "message" && e.sender?.id !== selfId)
+                    .map((e) => e.sender?.id),
+            ].filter((id): id is string => !!id),
+        ),
+    ].slice(0, 6);
+}
+
+// Older 3.0.4 cores do not export the date parser.
+function legacyRecallDate(value?: string, end = false) {
+    if (value === undefined) return undefined;
+    const result = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+    if (
+        /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+        [result.getFullYear(), String(result.getMonth() + 1).padStart(2, "0"), String(result.getDate()).padStart(2, "0")].join("-") !== value
+    )
+        throw new Error("召回日期无效");
+    if (!Number.isFinite(result.getTime())) throw new Error("召回日期无效");
+    if (end && /^\d{4}-\d{2}-\d{2}$/.test(value)) result.setHours(23, 59, 59, 999);
+    return result;
 }

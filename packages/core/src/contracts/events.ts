@@ -14,6 +14,7 @@ export interface AgentStimulusEvent<T = unknown> {
     session: Session;
     priority: number;
     payload?: T;
+    historyGeneration?: number;
 }
 
 export interface CoreEventMap {
