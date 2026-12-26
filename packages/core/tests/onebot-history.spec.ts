@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
 
-import { OneBotHistoryBackfill } from "../src/world/onebot-history";
+import { backfillFailureReason, OneBotHistoryBackfill } from "../src/world/onebot-history";
 
 afterEach(() => vi.restoreAllMocks());
 
@@ -214,4 +214,103 @@ it("keeps the original observation across restart but excludes pre-migration his
     b.get.mockResolvedValue({ messages: [message(1, "gap", { time: 20 }), message(2, "pre", { time: 9 })] });
     expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 1, skipReasons: { before_first_observation: 1 } });
     expect(await b.manager.refresh(b.session)).toMatchObject({ stored: 0, skipReasons: { already_exists: 1, before_first_observation: 1 } });
+});
+
+it("classifies OneBot backfill failure reasons without leaking raw error text", () => {
+    expect(backfillFailureReason("oops")).toBe("未知异常");
+    expect(backfillFailureReason(new Error("OneBot 历史查询超时"))).toBe("OneBot 历史查询超时");
+    expect(backfillFailureReason(Object.assign(new Error("aborted"), { name: "AbortError" }))).toBe("请求已取消");
+    expect(backfillFailureReason(Object.assign(new Error("timed out"), { name: "TimeoutError" }))).toBe("请求超时");
+    expect(backfillFailureReason(Object.assign(new Error("busy"), { code: "SQLITE_BUSY" }))).toBe("SQLITE_BUSY");
+    expect(backfillFailureReason(new Error("raw secret token"))).toBe("未分类异常");
+});
+
+it("pairs the backfill floor with a completed clear generation when a second clear starts across the barrier", async () => {
+    const db = new Map<string, any>();
+    let generation = 1;
+    let lastClearAt = 110_500;
+    let activeClear: Promise<void> | undefined;
+    let firstWait = true;
+    const snapshot = new Map<string, any>();
+    const ctx = {
+        on: vi.fn<() => () => void>(() => () => {}),
+        filter: () => true,
+        setInterval: vi.fn<() => () => void>(() => () => {}),
+        database: {
+            create: async (_table: string, row: any) => {
+                db.set(row.id, row);
+                return row;
+            },
+            get: async (table: string, query: any) => {
+                const data = table === "worldstate.history_floors" ? db : snapshot;
+                return (query.id.$in ?? [query.id]).flatMap((id: string) => (data.has(id) ? [data.get(id)] : []));
+            },
+        },
+        $commander: { inferCommand: vi.fn<() => undefined>() },
+    };
+    const world = {
+        isChannelAllowed: () => true,
+        config: { ignoreSelfMessage: false },
+        l2_manager: {
+            getHistoryGeneration: () => generation,
+            getLastHistoryClearAt: () => lastClearAt,
+            waitForHistoryClear: async () => {
+                if (firstWait) {
+                    firstWait = false;
+                    let finishSecondClear!: () => void;
+                    activeClear = new Promise<void>((resolve) => {
+                        finishSecondClear = resolve;
+                    });
+                    // Clear #2 starts right after the first barrier returns: generation advances
+                    // immediately, while lastClearAt updates only when deletion finishes.
+                    generation = 2;
+                    setTimeout(() => {
+                        lastClearAt = 170_000;
+                        activeClear = undefined;
+                        finishSecondClear();
+                    }, 15);
+                    return;
+                }
+                while (activeClear) await activeClear;
+            },
+        },
+        recordMessage: vi.fn<(row: any, gen?: number) => Promise<string>>(async (row, gen) => {
+            while (activeClear) await activeClear;
+            if (gen !== generation) return "invalidated";
+            snapshot.set(row.id, row);
+            return "stored";
+        }),
+    };
+    const get = vi.fn<() => Promise<unknown>>(async () => ({
+        messages: [message(120, "pre-clear-2", { time: 120 }), message(175, "post-clear-2", { time: 175 })],
+    }));
+    const manager = new OneBotHistoryBackfill(
+        ctx as any,
+        { enabled: true, intervalSeconds: 60 },
+        world as any,
+        { transform: async (value: string) => value } as any,
+        { debug: vi.fn<() => void>() } as any,
+    );
+    const session: any = {
+        platform: "onebot",
+        selfId: "100",
+        isDirect: false,
+        guildId: "123",
+        channelId: "123",
+        event: { channel: { id: "123" }, guild: { id: "123" } },
+        bot: {
+            status: 1,
+            config: { advanced: {} },
+            internal: { _get: get },
+            session: ({ message: m }: any) => ({ platform: "onebot", content: m.content, stripped: { content: m.content, appel: false } }),
+        },
+    };
+    vi.spyOn(Date, "now").mockReturnValue(100_000);
+    manager.start();
+    manager.observe(session);
+    const result = await manager.refresh(session);
+    expect(result).toMatchObject({ stored: 1, skipped: 1, messageIds: ["175"] });
+    expect(snapshot.has("120")).toBe(false);
+    expect(snapshot.has("175")).toBe(true);
+    manager.stop();
 });

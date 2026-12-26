@@ -7,6 +7,7 @@ import { Context, Service } from "koishi";
 import { AgentCore } from "./agent";
 import { AssetService } from "./asset";
 import * as ConfigCommand from "./commands/config";
+import { registerCommandDescriptions } from "./commands/descriptions";
 import { Config, CONFIG_VERSION, migrateConfig } from "./config";
 import { ToolService } from "./extension";
 import { LoggerService } from "./logger";
@@ -65,6 +66,7 @@ export default class YesImBot extends Service<Config> {
     constructor(ctx: Context, config: Config) {
         super(ctx, "yesimbot", true);
 
+        registerCommandDescriptions(ctx);
         ctx.console.addEntry({
             dev: path.resolve(__dirname, "../client/index.ts"),
             prod: path.resolve(__dirname, "../dist"),
@@ -72,11 +74,15 @@ export default class YesImBot extends Service<Config> {
 
         let version = config.version;
         const hasLegacyV1Field = Object.hasOwn(config, "modelService");
+        const hasLegacyTypeSafeField = Object.hasOwn(config, "typesafe");
 
         if (!version) {
             if (hasLegacyV1Field) {
                 ctx.logger.info("检测到 v1 版本配置，将尝试迁移");
                 version = "1.0.0";
+            } else if (hasLegacyTypeSafeField) {
+                ctx.logger.info("检测到旧版 TypeSafe 配置，将尝试迁移至 System One");
+                version = "2.0.1";
             } else {
                 ctx.logger.info("未找到版本号，将视为最新版本配置");
                 version = CONFIG_VERSION;

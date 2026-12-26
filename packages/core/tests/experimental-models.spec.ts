@@ -223,3 +223,34 @@ it("starts a fresh Gemini interaction after a paused delivery instead of reusing
     expect(f.seen[1].body.previous_interaction_id).toBeUndefined();
     expect(f.seen[1].body.input.map((item: any) => item.type)).toEqual(["user_input"]);
 });
+
+it("falls back to ordinary transport for Gemini plain-text correction histories containing an assistant turn", async () => {
+    const ordinaryReply = {
+        candidates: [
+            {
+                content: {
+                    role: "model",
+                    parts: [{ functionCall: { name: "send_message", args: {} } }],
+                },
+                finishReason: "STOP",
+            },
+        ],
+    };
+    const f = await fixture("Google Gemini", "gemini-4-neon", { interactionUpdates: true }, [ordinaryReply]);
+    const reply = await f.inst.getChatModel("gemini-4-neon")!.chat({
+        requestPurpose: "主对话",
+        singleStep: true,
+        stream: false,
+        toolChoice: "required",
+        messages: [
+            { role: "system", content: "fixed" },
+            { role: "user", content: "user" },
+            { role: "assistant", content: "plain text instead of tool call" },
+            { role: "system", content: "Please use a native tool call." },
+        ],
+        tools: [{ type: "function", function: { name: "send_message", description: "send", parameters: { type: "object", properties: {} } } }],
+    });
+    expect(reply.toolCalls?.[0]).toMatchObject({ toolName: "send_message" });
+    expect(f.seen).toHaveLength(1);
+    expect(f.seen[0].url).not.toBe("/interactions");
+});

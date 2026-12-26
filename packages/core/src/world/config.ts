@@ -52,48 +52,48 @@ export interface HistoryConfig {
 export const HistoryConfigSchema: Schema<HistoryConfig> = Schema.intersect([
     Schema.object({
         l1_memory: Schema.object({
-            maxMessages: Schema.natural().min(1).default(50).description("近期上下文最多保留的消息数，超出后裁剪较早消息"),
-            pendingTurnTimeoutSec: Schema.natural().min(1).default(1800).description("等待处理的交互轮次在多长时间无新消息后被强制关闭（秒）"),
-            keepFullTurnCount: Schema.natural().default(2).description("保留完整 Agent 响应（思考、行动、观察）的最新轮次数"),
+            maxMessages: Schema.natural().min(1).default(50).description("上下文最多保留最近几条消息"),
+            pendingTurnTimeoutSec: Schema.natural().min(1).default(1800).description("未完成轮次多久无新消息自动关闭（秒）"),
+            keepFullTurnCount: Schema.natural().default(2).description("最近几轮保留完整思考和工具过程"),
         })
             .collapse()
             .description("L1 工作记忆"),
 
         l2_memory: Schema.object({
-            enabled: Schema.boolean().default(true).description("启用 L2 语义记忆检索功能 (RAG)"),
-            retrievalK: Schema.natural().default(8).description("每次从 L2 检索的最大记忆片段数量"),
-            retrievalMinSimilarity: Schema.number().min(0).max(1).default(0.55).description("检索结果的最低向量相似度，数值越高筛选越严格"),
-            messagesPerChunk: Schema.natural().min(1).default(4).description("每个语义记忆片段包含的消息数量"),
-            includeNeighborChunks: Schema.boolean().default(true).description("是否扩展前后相邻的记忆片段"),
+            enabled: Schema.boolean().default(true).description("开启语义记忆检索"),
+            retrievalK: Schema.natural().default(8).description("每次最多召回几条记忆"),
+            retrievalMinSimilarity: Schema.number().min(0).max(1).default(0.55).description("最低相似度（越高越严格）"),
+            messagesPerChunk: Schema.natural().min(1).default(4).description("每段记忆打包几条消息"),
+            includeNeighborChunks: Schema.boolean().default(true).description("顺带取出前后相邻片段"),
         })
             .collapse()
             .description("L2 语义记忆检索"),
 
         l3_memory: Schema.object({
-            enabled: Schema.boolean().default(false).description("启用 L3 长期日记功能"),
-            scheduled: Schema.boolean().default(true).description("每天按固定时间生成日记"),
-            messageThreshold: Schema.number().min(0).max(10000).step(1).default(0).description("新增消息达到此数量时生成当日日记；0 关闭，首次至少 5 条"),
-            failureCooldownSeconds: Schema.number().min(1).max(3600).default(30).description("自动日记失败后的首次等待时间（秒），连续失败会逐步延长"),
-            failureMaxCooldownSeconds: Schema.number().min(1).max(3600).default(300).description("自动日记连续失败时的最长等待时间（秒），手动生成不受影响"),
-            diaryGenerationTime: Schema.string().default("04:00").description("每日生成日记的时间（HH:mm 格式，使用服务器本地时区）"),
+            enabled: Schema.boolean().default(false).description("开启每日日记"),
+            scheduled: Schema.boolean().default(true).description("每天定时总结前一天的对话"),
+            messageThreshold: Schema.number().min(0).max(10000).step(1).default(0).description("当天每新增这么多条消息更新一次日记（首次至少 5 条，0 关闭）"),
+            failureCooldownSeconds: Schema.number().min(1).max(3600).default(30).description("失败后首次重试等待（秒）"),
+            failureMaxCooldownSeconds: Schema.number().min(1).max(3600).default(300).description("连续失败最长等待（秒）"),
+            diaryGenerationTime: Schema.string().default("04:00").description("每天生成时间（HH:mm，服务器时区）"),
         })
             .collapse()
             .description("L3 长期日记"),
 
         onebotHistory: Schema.object({
-            enabled: Schema.boolean().default(false).description("为本次运行已观察到的 OneBot 会话定期补录近期历史"),
-            backend: Schema.union(["napcat", "snowluma", "llbot"]).default("napcat").description("历史分页所用的 OneBot 后端"),
+            enabled: Schema.boolean().default(false).description("定期从 OneBot 补录漏掉的近期消息"),
+            backend: Schema.union(["napcat", "snowluma", "llbot"]).default("napcat").description("OneBot 服务端类型"),
             intervalSeconds: Schema.number().min(15).max(3600).step(1).default(60).description("补录检查间隔（秒）"),
         })
             .collapse()
             .description("OneBot 历史补录"),
-        ignoreSelfMessage: Schema.boolean().default(false).description("忽略平台回传的机器人账号自身发言，不影响插件发送回执的记录"),
+        ignoreSelfMessage: Schema.boolean().default(false).description("忽略平台回传的自身发言"),
     }).description("历史记录与上下文"),
     Schema.object({
-        logLengthLimit: Schema.natural().default(100).description("清理时每个交互日志文件保留的最近行数，0 不限，必要的召回记录另行保留"),
-        allowGlobalRetention: Schema.boolean().default(false).description("明确授权全库过期删除；仅限独占数据库或各实例统一保留策略，默认关闭"),
-        dataRetentionDays: Schema.natural().default(30).description("授权全库清理后生效，0 表示清理时不保留历史。共用数据库的实例应使用相同设置"),
-        cleanupIntervalSec: Schema.natural().max(2147483).default(1800).description("后台清理任务间隔（秒）；0 停用此实例的定时清理"),
+        logLengthLimit: Schema.natural().default(100).description("每个交互日志最多留几行（0 不限）"),
+        allowGlobalRetention: Schema.boolean().default(false).description("允许自动删除过期历史（多实例共库请慎开）"),
+        dataRetentionDays: Schema.natural().default(30).description("历史保留天数（开全库清理后生效，0 清空全部）"),
+        cleanupIntervalSec: Schema.natural().max(2147483).default(1800).description("自动清理间隔（秒，0 关闭）"),
     })
         .collapse()
         .description("历史维护"),

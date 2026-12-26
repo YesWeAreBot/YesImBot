@@ -479,8 +479,21 @@ export class SummaryWorker {
             parsed.messageIds.length > 10 ||
             new Set(parsed.messageIds).size !== parsed.messageIds.length ||
             parsed.messageIds.some((id: unknown) => typeof id !== "string" || !evidenceIds.has(id))
-        )
-            throw new Error("人物总结必须引用 1 到 10 个输入中的不同证据 ID，未创建候选");
+        ) {
+            const ids = parsed.messageIds;
+            const reason = !Array.isArray(ids)
+                ? "缺少证据列表或格式错误"
+                : !ids.length
+                  ? "没有引用证据"
+                  : ids.length > 10
+                    ? "引用超过 10 条"
+                    : new Set(ids).size !== ids.length
+                      ? "重复引用"
+                      : ids.some((id: unknown) => typeof id !== "string")
+                        ? "证据 ID 类型错误"
+                        : "引用了输入之外的证据";
+            throw new Error("人物总结必须引用 1 到 10 个输入中的不同证据 ID，未创建候选：" + reason);
+        }
         // Cache only a candidate that passed structural validation. A malformed
         // model response must be regenerated on a bounded retry, never replayed.
         try {

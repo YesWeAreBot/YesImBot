@@ -24,20 +24,20 @@ export interface ErrorReporterConfig {
 }
 
 export const ErrorReporterConfigSchema = Schema.object({
-    enabled: Schema.boolean().default(true).description("是否启用错误上报（默认仅上传脱敏技术摘要）"),
-    pasteServiceUrl: Schema.string().role("link").default("https://dump.yesimbot.chat/").description("错误上报服务的 URL"),
+    enabled: Schema.boolean().default(true).description("启用错误上报（默认已脱敏）"),
+    pasteServiceUrl: Schema.string().role("link").default("https://dump.yesimbot.chat/").description("上报服务地址"),
     level: Schema.union([
         Schema.const("lite").description("仅错误简报"),
         Schema.const("low").description("错误详情和堆栈"),
         Schema.const("medium").description("错误详情、堆栈和模型响应"),
         Schema.const("full").description("加入简洁对话上下文"),
-        Schema.const("full-all").description("全部轮次诊断，包括 System 提示词和模型请求"),
-    ]).description("错误上报级别（未设置时兼容旧配置）"),
+        Schema.const("full-all").description("完整诊断（含提示词和模型请求）"),
+    ]).description("上报详略"),
     includeSensitiveInfo: Schema.boolean().default(false).hidden(),
     conversationDetails: Schema.union([
-        Schema.const("off").description("沿用级别默认值"),
-        Schema.const("masked").description("遮盖会话身份标识"),
-        Schema.const("raw").description("保留会话身份标识"),
+        Schema.const("off").description("按级别默认"),
+        Schema.const("masked").description("隐藏群号和用户 ID"),
+        Schema.const("raw").description("保留群号和用户 ID"),
     ])
         .default("off")
         .description("会话身份脱敏"),

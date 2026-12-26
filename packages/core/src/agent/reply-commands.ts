@@ -129,19 +129,19 @@ function describe(target: Target): string {
 const addTargetOptions = (command: ReturnType<Context["command"]>) =>
     command
         .option("platform", "-p <platform:string> 目标平台")
-        .option("bot", "-b <bot:string> 目标机器人账号（有多个候选时指定）")
-        .option("channel", "-c <channel:string> 实际会话ID，平台唯一时自动识别")
+        .option("bot", "-b <bot:string> 机器人账号（多账号时填）")
+        .option("channel", "-c <channel:string> 会话 ID")
         .option("target", "-t <target:string> 指定目标 platform:channelId")
         .option("group", "-g <group:string> 目标群/频道ID")
         .option("user", "-u <user:string> 目标私聊用户ID");
 
 export function registerReplyCommands(ctx: Context, control: ReplyControl, defaultDuration: number): void {
-    const root = ctx.command("chat", "聊天回复管理", { authority: 3 });
+    const root = ctx.command("chat", "回复管理", { authority: 3 });
 
-    addTargetOptions(root.subcommand(".pause [duration:string]", "暂停聊天回复", { authority: 3 }))
-        .option("block", "--block <categories:string> 抑制类别，以逗号分隔")
-        .option("allow", "--allow <categories:string> 仅允许这些类别，以逗号分隔")
-        .usage("不带参数时暂停当前会话，使用配置中的默认时长。时长数字按秒计算，permanent 表示永久。--block 与 --allow 不能同时使用。")
+    addTargetOptions(root.subcommand(".pause [duration:string]", "暂停回复", { authority: 3 }))
+        .option("block", "--block <categories:string> 要拦截的类别，逗号分隔")
+        .option("allow", "--allow <categories:string> 只放行的类别，逗号分隔")
+        .usage("不填参数则按默认时长暂停当前会话。时长支持 30、5m、permanent。--block 和 --allow 不能混用。")
         .example("chat.pause")
         .example("chat.pause 5m --allow at")
         .example("chat.pause permanent -p onebot -b 123456 -g 654321")
@@ -172,33 +172,29 @@ export function registerReplyCommands(ctx: Context, control: ReplyControl, defau
             }
         });
 
-    addTargetOptions(root.subcommand(".resume", "解除聊天回复抑制", { authority: 3 })).action(
-        async ({ session, options }: { session?: any; options?: any }) => {
-            if (!session || !options) return;
-            try {
-                const target = await resolveTarget(ctx, control, session, options);
-                const resumed = await control.resume(target, {
-                    id: `admin:${session.platform}:${session.userId}`,
-                    origin: { platform: session.platform, selfId: session.selfId, channelId: session.channelId, adapter: session.bot?.platform },
-                });
-                return resumed ? `已解除 ${describe(target)} 的回复抑制，意愿从零开始积累。` : `${describe(target)} 当前没有生效的回复抑制规则。`;
-            } catch (error) {
-                return `操作失败：${error.message}`;
-            }
-        },
-    );
+    addTargetOptions(root.subcommand(".resume", "恢复回复", { authority: 3 })).action(async ({ session, options }: { session?: any; options?: any }) => {
+        if (!session || !options) return;
+        try {
+            const target = await resolveTarget(ctx, control, session, options);
+            const resumed = await control.resume(target, {
+                id: `admin:${session.platform}:${session.userId}`,
+                origin: { platform: session.platform, selfId: session.selfId, channelId: session.channelId, adapter: session.bot?.platform },
+            });
+            return resumed ? `已解除 ${describe(target)} 的回复抑制，意愿从零开始积累。` : `${describe(target)} 当前没有生效的回复抑制规则。`;
+        } catch (error) {
+            return `操作失败：${error.message}`;
+        }
+    });
 
-    addTargetOptions(root.subcommand(".status", "查看聊天回复抑制状态", { authority: 3 })).action(
-        async ({ session, options }: { session?: any; options?: any }) => {
-            if (!session || !options) return;
-            try {
-                const target = await resolveTarget(ctx, control, session, options);
-                const rule = control.get(target);
-                if (!rule) return `${describe(target)} 当前没有生效的回复抑制规则。`;
-                return `${describe(target)}\n抑制类别：${rule.blocked.join(", ") || "无"}\n${rule.expiresAt === null ? "永久生效" : `恢复时间：${new Date(rule.expiresAt).toLocaleString("zh-CN")}`}。`;
-            } catch (error) {
-                return `查询失败：${error.message}`;
-            }
-        },
-    );
+    addTargetOptions(root.subcommand(".status", "查看暂停状态", { authority: 3 })).action(async ({ session, options }: { session?: any; options?: any }) => {
+        if (!session || !options) return;
+        try {
+            const target = await resolveTarget(ctx, control, session, options);
+            const rule = control.get(target);
+            if (!rule) return `${describe(target)} 当前没有生效的回复抑制规则。`;
+            return `${describe(target)}\n抑制类别：${rule.blocked.join(", ") || "无"}\n${rule.expiresAt === null ? "永久生效" : `恢复时间：${new Date(rule.expiresAt).toLocaleString("zh-CN")}`}。`;
+        } catch (error) {
+            return `查询失败：${error.message}`;
+        }
+    });
 }

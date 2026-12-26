@@ -87,6 +87,57 @@ describe("audit 2920d2d batch 1 (#02, #03, #04, #06, #07)", () => {
         listener.stop();
     });
 
+    it("passes the pre-middleware ingress timestamp to before-user-stimulus hooks", async () => {
+        const ctx = createApp();
+        let observedAt: number | undefined;
+        (ctx as any).on("yesimbot/before-user-stimulus", (_session: unknown, timestamp?: number) => {
+            observedAt = timestamp;
+        });
+
+        const service: any = {
+            stimulusOwnerId: "owner-1",
+            isChannelAllowed: () => true,
+            observeChannel: async () => {},
+            recordMessage: async () => "stored",
+            l2_manager: { getHistoryGeneration: () => 0 },
+        };
+        const asset: any = { transform: async (value: string) => value };
+        let middleware!: (session: any, next: any) => Promise<any>;
+        const origMiddleware = ctx.middleware.bind(ctx);
+        (ctx as any).middleware = (cb: any, prepend?: boolean) => {
+            middleware = cb;
+            return origMiddleware(cb, prepend);
+        };
+        const listener = new EventListenerManager(ctx, service, Config({}), loggingStub(), asset);
+        listener.start();
+        await ctx.start();
+
+        const bot = Object.create(Bot.prototype);
+        Object.assign(bot, { ctx, context: ctx, config: {}, platform: "onebot", selfId: "bot-1", user: { id: "bot-1" }, callbacks: {} });
+        const session = bot.session({
+            type: "message",
+            channel: { id: "g1" },
+            guild: { id: "g1" },
+            user: { id: "u1", name: "Alice" },
+            member: { nick: "Alice" },
+            message: { id: "m-ingress", content: "hi", elements: [h.text("hi")] },
+            timestamp: Date.now(),
+        });
+
+        const startedAt = Date.now();
+        let afterDelayAt = 0;
+        await middleware(session, async () => {
+            await new Promise<void>((resolve) => setTimeout(resolve, 30));
+            afterDelayAt = Date.now();
+            return undefined;
+        });
+
+        expect(observedAt).toBeTypeOf("number");
+        expect(observedAt!).toBeGreaterThanOrEqual(startedAt);
+        expect(observedAt!).toBeLessThan(afterDelayAt);
+        listener.stop();
+    });
+
     it("#02: AgentCore refuses stimuli whose captured historyGeneration is already stale", () => {
         const ctx = stubCtx({}, { on: () => () => {}, filter: () => true });
         const agent = Object.create(AgentCore.prototype);

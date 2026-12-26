@@ -45,14 +45,14 @@ export const Config: Schema<Config> = Schema.object({
             origin: Schema.string().required().description("预约与回复频道"),
             originGuild: Schema.string().description("预约群组 ID"),
             watch: Schema.string().required().description("监听频道"),
-            allowReplies: Schema.boolean().default(false).description("允许指定成员引用机器人指定消息时唤醒原群（OneBot）"),
+            allowReplies: Schema.boolean().default(false).description("允许引用机器人消息时唤醒原群（OneBot）"),
             watchGuild: Schema.string().description("监听群组 ID"),
         }),
     )
         .role("table")
         .default([])
-        .description("跨群触发授权。默认仅监听预约者本人在指定群的下一次发言，不转发消息，结果返回预约群。群组 ID 必须与适配器一致。"),
-    enabled: Schema.boolean().default(false).description("启用持久提醒；只提交 Agent 唤醒，不保证发送消息"),
+        .description("跨群监听白名单（仅监听目标发言并回调原群，不转发原文）"),
+    enabled: Schema.boolean().default(false).description("开启定时提醒"),
     pollIntervalSeconds: Schema.number().min(1).max(60).default(5).description("到期检查间隔（秒）"),
 });
 interface ToolRegistry {
@@ -147,9 +147,10 @@ export function apply(ctx: Context, config: Config) {
         !task.watchKey ||
         routes.some((r) => originMatches(r, task) && (task.replyUser ? canReply(r) && replyKey(r) === task.watchKey : routeKey(r) === task.watchKey));
     if (routes.length)
-        ctx.on("yesimbot/before-user-stimulus", async (session) => {
+        ctx.on("yesimbot/before-user-stimulus", async (session, observedAt) => {
             if (!allowed(session) || session.isDirect || !session.userId || session.userId === session.selfId || session.author?.isBot || !session.messageId)
                 return;
+            const ingressAt = typeof observedAt === "number" && Number.isFinite(observedAt) ? observedAt : Date.now();
             for (const r of routes) {
                 if (
                     session.platform !== r.platform ||
@@ -159,9 +160,9 @@ export function apply(ctx: Context, config: Config) {
                 )
                     continue;
                 if (!allowed(session)) return;
-                await tracked(store.signal(routeKey(r), session.userId, Date.now()));
+                await tracked(store.signal(routeKey(r), session.userId, ingressAt));
                 if (allowed(session) && canReply(r) && session.quote?.user?.id === session.selfId && session.quote.id)
-                    await tracked(store.signalReply(replyKey(r), session.userId, session.quote.id, Date.now()));
+                    await tracked(store.signalReply(replyKey(r), session.userId, session.quote.id, ingressAt));
             }
         });
     const createWorker = () =>
@@ -334,8 +335,8 @@ export function apply(ctx: Context, config: Config) {
             }
         },
     });
-    ctx.command("reminder", "管理当前机器人与会话的持久提醒", { authority: 3 });
-    ctx.command("reminder.list", "列出当前机器人、当前频道的最近 100 条提醒", { authority: 3 }).action(async ({ session }) => {
+    ctx.command("reminder", "提醒管理", { authority: 3 });
+    ctx.command("reminder.list", "列出本会话最近提醒", { authority: 3 }).action(async ({ session }) => {
         if (!session || !allowed(session)) return h.text("当前会话未启用持久提醒");
         const boundTarget = target(session);
         const rows = await store.list(boundTarget);
@@ -343,7 +344,7 @@ export function apply(ctx: Context, config: Config) {
         return h.text(rows.map((row) => `${row.id} ${row.status} ${new Date(row.deadline).toISOString()} ${row.error}`).join("\n") || "暂无提醒");
     });
     for (const action of ["cancel", "retry"] as const) {
-        ctx.command(`reminder.${action} <id:string>`, action === "cancel" ? "取消当前会话的提醒" : "重试当前会话的失败提醒（可能重复提交处理）", {
+        ctx.command(`reminder.${action} <id:string>`, action === "cancel" ? "取消提醒" : "重试失败的提醒（可能重复提交）", {
             authority: 3,
         }).action(async ({ session }, id) => {
             if (!session || !allowed(session)) return h.text("当前会话未启用持久提醒");

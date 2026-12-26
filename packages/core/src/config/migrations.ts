@@ -38,6 +38,28 @@ function migrateV1ToV200(configV1: ConfigV1): Omit<Config, "enableTelemetry" | "
     };
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+    return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isDefaultSystemOneConfig(value: unknown): boolean {
+    if (!isRecord(value)) return true;
+    const evaluationModel = isRecord(value.evaluationModel) ? value.evaluationModel : undefined;
+    const hasModel = Boolean(
+        (typeof evaluationModel?.providerName === "string" && evaluationModel.providerName.trim()) ||
+        (typeof evaluationModel?.modelId === "string" && evaluationModel.modelId.trim()),
+    );
+    const hasInterests = typeof value.interests === "string" && value.interests.trim().length > 0;
+    return (
+        (value.mode === undefined || value.mode === "off") &&
+        !hasModel &&
+        !hasInterests &&
+        (value.timeoutMs === undefined || value.timeoutMs === 3000) &&
+        (value.historyLimit === undefined || value.historyLimit === 8) &&
+        (value.influence === undefined || value.influence === 0.5)
+    );
+}
+
 function migrateV200ToV201(configV200: ConfigV200): Config {
     return {
         ...configV200,
@@ -45,12 +67,27 @@ function migrateV200ToV201(configV200: ConfigV200): Config {
     };
 }
 
+function migrateV201ToV202(configV201: Record<string, unknown>): Config {
+    const next: Record<string, unknown> = { ...configV201, version: "2.0.2" };
+    if (Object.hasOwn(next, "typesafe")) {
+        const legacy = next.typesafe;
+        delete next.typesafe;
+        if (isRecord(legacy) && isDefaultSystemOneConfig(next.systemOne)) {
+            next.systemOne = {
+                ...(isRecord(next.systemOne) ? next.systemOne : {}),
+                ...legacy,
+            };
+        }
+    }
+    return next as unknown as Config;
+}
+
 // 迁移函数映射表
 const MIGRATIONS = {
     // 键是起始版本，值是迁移到下一版本的函数
     "1.0.0": migrateV1ToV200,
     "2.0.0": migrateV200ToV201,
-    // "2.0.1"
+    "2.0.1": migrateV201ToV202,
 };
 
 export function migrateConfig(config: any): Config {

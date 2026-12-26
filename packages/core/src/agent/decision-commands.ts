@@ -9,9 +9,9 @@ function parseIsoTime(value: string | undefined): number | undefined {
 
 const addHistoryFilters = <A extends unknown[]>(command: Command<never, never, A>) =>
     command
-        .option("trace", "--trace <id:string> 精确筛选决策/回复轮 ID")
-        .option("from", "--from <time:string> 开始时间，带时区的 ISO 时间")
-        .option("to", "--to <time:string> 结束时间，带时区的 ISO 时间");
+        .option("trace", "--trace <id:string> 按决策 ID 筛选")
+        .option("from", "--from <time:string> 起始时间（ISO 格式）")
+        .option("to", "--to <time:string> 结束时间（ISO 格式）");
 
 export function registerDecisionCommands(
     ctx: Context,
@@ -34,8 +34,8 @@ export function registerDecisionCommands(
         }
     }
 
-    addHistoryFilters(ctx.command("chat.decision [limit:natural]", "查看当前会话的回复决策", { authority: 3 }))
-        .option("history", "--history 查询本地决策记录，默认最近 10 条")
+    addHistoryFilters(ctx.command("chat.decision [limit:natural]", "查看最近回复决策", { authority: 3 }))
+        .option("history", "--history 查本地记录（默认最近 10 条）")
         .action(({ session, options }, limit) => {
             if (!session?.platform || !session.selfId || !session.channelId) return "请在目标群聊或私聊中执行指令。";
             if (options?.history) return queryHistory(session, options, limit);
@@ -45,10 +45,8 @@ export function registerDecisionCommands(
         });
 
     if (!history) return;
-    addHistoryFilters(ctx.command("chat.decisions [limit:natural]", "查看本地决策记录（也可用 chat.decision --history）", { authority: 3 })).action(
-        ({ session, options }, limit) => {
-            if (!session?.platform || !session.selfId || !session.channelId) return "请在目标群聊或私聊中执行指令。";
-            return queryHistory(session, options ?? {}, limit);
-        },
-    );
+    addHistoryFilters(ctx.command("chat.decisions [limit:natural]", "查看历史回复决策", { authority: 3 })).action(({ session, options }, limit) => {
+        if (!session?.platform || !session.selfId || !session.channelId) return "请在目标群聊或私聊中执行指令。";
+        return queryHistory(session, options ?? {}, limit);
+    });
 }

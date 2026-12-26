@@ -490,3 +490,29 @@ it("waits for the requester in the exact authorized group without copying its co
     expect(await read()).toMatchObject({ status: "queued", channelId: "g", content: "回来提醒" });
     expect(JSON.stringify(await read())).not.toContain("secret");
 });
+
+it("orders conditional reminders using message ingress time rather than late hook execution time", async (t) => {
+    const f = await fixture(t, true, [
+        { name: "return", platform: "onebot", selfId: "bot", origin: "g", originGuild: "guild", watch: "b", watchGuild: "guild" },
+    ]);
+    const preReservationIngressAt = Date.now() - 500;
+    const schedule = f.tools.get("schedule_reminder");
+    expect(
+        (
+            await schedule.execute({
+                session: f.session(),
+                delay_seconds: 3600,
+                content: "迟到消息不能误触",
+                idempotency_key: "ingress-order",
+                wait_for: "return",
+            })
+        ).result.status,
+    ).toBe("waiting");
+    const read = async () => (await f.ctx.database.get(TABLE, {}))[0];
+    // Simulate a watched-channel message that arrived BEFORE the reminder was created
+    // but whose before-user-stimulus hook executed AFTER creation.
+    await (f.ctx.parallel as any)("yesimbot/before-user-stimulus", { ...f.session("b"), messageId: "pre", content: "earlier" }, preReservationIngressAt);
+    expect((await read()).status).toBe("waiting");
+    await (f.ctx.parallel as any)("yesimbot/before-user-stimulus", { ...f.session("b"), messageId: "post", content: "later" }, Date.now() + 10);
+    expect((await read()).status).toBe("queued");
+});

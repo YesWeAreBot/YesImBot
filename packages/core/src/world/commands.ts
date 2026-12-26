@@ -81,16 +81,14 @@ export class HistoryCommandManager {
     }
 
     public register(): void {
-        const historyCmd = this.ctx.command("history", "管理聊天历史、记忆召回、上下文、用量与备份", { authority: 3 });
-        historyCmd.usage(
-            "权限：管理员（等级至少为 3）。count/recall/diary 默认作用于当前会话；context/tokens 默认查询整个实例。clear 可扩大删除范围，backup 仅覆盖核心历史，具体范围请查看对应子指令的 -h。",
-        );
+        const historyCmd = this.ctx.command("history", "历史与记忆管理", { authority: 3 });
+        historyCmd.usage("需管理员权限。count/recall/diary 默认查当前会话；context/tokens 默认查整个实例。详细参数请用各子命令加 -h 查看。");
         historyCmd.example("history.context -h").example("history.recall -k messages --display 旅行");
         registerHistoryInspection(this.ctx, historyCmd, this.inspection);
         registerHistoryBackup(this.ctx, historyCmd, this.service);
 
         historyCmd
-            .subcommand(".recall [query:text]", "召回完整原文并注入当前上下文", { authority: 3 })
+            .subcommand(".recall [query:text]", "召回历史原文", { authority: 3 })
             .option("kind", "-k <kind:string> messages、l2 或 l3（默认 l3）")
             .option("start", "--start <start:string> 开始日期或时间")
             .option("end", "--end <end:string> 结束日期或时间")
@@ -98,9 +96,7 @@ export class HistoryCommandManager {
             .option("offset", "-o <offset:natural> 分页位置")
             .option("limit", "-n <limit:natural> 返回条数，最多 20")
             .option("display", "--display 同时向聊天窗口显示原文")
-            .usage(
-                "范围：当前允许的会话。-k messages 查聊天原文，l2 查记忆片段，l3 查日记（默认）；-u 填原消息发送者账号 ID。结果默认静默注入，--display 才显示到聊天窗口，不强制机器人立即回复。选项必须放在查询词之前；分页从 -o 0 开始。",
-            )
+            .usage("查当前会话：-k 支持 messages / l2 / l3（默认）。默认只加进上下文，带 --display 才发到群里。参数要写在关键词前面。")
             .example("history.recall -k messages --display 旅行")
             .example("history.recall -k messages -u 123456 --start 2026-10-01 --end 2026-10-02")
             .action(async ({ session, options }, query) => {
@@ -123,11 +119,9 @@ export class HistoryCommandManager {
                 }
             });
         historyCmd
-            .subcommand(".diary [date:string]", "手动生成 L3 日记并注入当前上下文", { authority: 3 })
+            .subcommand(".diary [date:string]", "生成每日日记", { authority: 3 })
             .option("display", "--display 同时向聊天窗口显示完整结果")
-            .usage(
-                "范围：当前会话。需要启用 L3 并有足够的新消息材料；省略日期时生成今天的日记。结果默认静默注入，--display 才显示到聊天窗口。日期使用服务器本地时区。",
-            )
+            .usage("为当前会话生成日记（默认今天，需开启 L3）。默认只加进上下文，带 --display 才发出来。")
             .example("history.diary")
             .example("history.diary 2026-10-14 --display")
             .action(async ({ session, options }, date) => {
@@ -143,11 +137,11 @@ export class HistoryCommandManager {
             });
 
         historyCmd
-            .subcommand(".count", "统计所选频道保存的消息数量")
+            .subcommand(".count", "统计消息数")
             .option("platform", "-p <platform:string> 指定平台")
             .option("channel", "-c <channel:string> 指定频道ID")
             .option("target", "-t <target:string> 指定目标 'platform:channelId'")
-            .usage("默认统计当前会话保存的消息数量。指定其他会话时使用 -t 平台:频道ID，也可以使用 -p 平台与 -c 频道ID。")
+            .usage("统计保存的消息数（默认当前会话，其他会话用 -t 平台:频道ID）。")
             .example("history.count -t onebot:857518324")
             .action(async ({ session, options }) => {
                 if (!session || !options) return;
@@ -164,19 +158,15 @@ export class HistoryCommandManager {
             });
 
         historyCmd
-            .subcommand(".clear", "清除指定频道的历史记录", { authority: 3 })
+            .subcommand(".clear", "清空历史记录", { authority: 3 })
             .option("all", "-a <type:string> 清理全部指定类型的频道（private、guild、all），不能与 -p、-c、-t 混用")
             .option("platform", "-p <platform:string> 指定平台")
             .option("channel", "-c <channel:string> 指定频道ID (多个用逗号分隔)")
             .option("target", "-t <target:string> 指定目标 'platform:channelId' (多个用逗号分隔)")
             .usage(
-                `清除历史记录上下文
-删除所选范围内的消息、系统事件、L2记忆、L3日记和匹配的Agent日志；未备份的内容无法恢复。
-同一数据库中的消息、系统事件、L2记忆和L3日记按平台与频道共享，清除会影响共用这些历史的实例。
-全量清理同时重置回复意愿、取消旧回复与总结，并清除已接入的人物记忆；持久提醒和模型用量统计不在清理范围内。归属不明的旧Agent日志可能保留。
-
-指定其他会话时优先使用 -t 平台:频道ID。-t 可以接受逗号分隔的多个目标，不能和 -p 或 -c 同时使用。
-使用 -c 且频道 ID 存在于多个平台时，请加上 -p 或改用 -t。`,
+                `清空所选范围的历史记录（未备份无法恢复，建议先 history.backup）。
+会删除消息、事件、L2/L3 记忆和匹配日志；全量清理同时清除关联人物记忆，不影响提醒和用量统计。共库实例会一起受影响。
+指定其他会话用 -t 平台:频道ID（多个用逗号分隔），不能与 -p/-c 混用。`,
             )
             .example(
                 [

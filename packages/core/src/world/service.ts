@@ -32,7 +32,7 @@ import { ContextBuilder } from "./world-context-builder";
 
 declare module "koishi" {
     interface Events {
-        "yesimbot/before-user-stimulus": (session: Session) => void | Promise<void>;
+        "yesimbot/before-user-stimulus": (session: Session, observedAt?: number) => void | Promise<void>;
         "yesimbot/filter-recalled-memory": (session: Session, state: any) => void | Promise<void>;
         "agent/stimulus": (stimulus: AgentStimulus<any>, ownerId?: string) => void;
         "agent/bot-muted": (target: { platform: string; selfId: string; channelId: string }) => void;

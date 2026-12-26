@@ -10,7 +10,7 @@ import { AppError, ErrorDefinitions } from "../shared/errors";
 import { YesImBotService } from "../shared/service";
 import { isNotEmpty } from "../shared/utils";
 import { BaseModel, formatModelIdentity } from "./base-model";
-import { ChatRequestOptions, IChatModel } from "./chat-model";
+import { ChatRequestOptions, IChatModel, resolveChatUseStream } from "./chat-model";
 import {
     eligibleForDynamicContext,
     isModelReference,
@@ -633,7 +633,7 @@ class RequestExecutor {
             const startedAt = Date.now();
             attemptLogger.debug(`开始请求 | 首字超时: ${timeoutPolicy.firstTokenTimeout ?? "未配置"}s | 总超时: ${timeoutPolicy.totalTimeout}s`);
 
-            const useStream = options.stream ?? model.config.parameters?.stream ?? true;
+            const useStream = resolveChatUseStream(model.config, options);
             const firstTokenTimeoutId =
                 useStream && timeoutPolicy.firstTokenTimeout !== undefined
                     ? setTimeout(() => {

@@ -40,9 +40,26 @@ export function recordInteractionResult(name: string, status: string) {
 }
 export function experimentalModel(model: ModelConfig) {
     return (
+        !!model?.modelId &&
         supportsDynamicContext(model.experimentProvider, model.modelId) &&
         (model.experimentProvider === "DeepSeek" ? !!model.deferredTools?.some((x) => x.trim()) : model.interactionUpdates === true)
     );
+}
+export function supportsExperimentalMessages(
+    providerType: string | undefined,
+    messages: ReadonlyArray<{ role?: string; tool_calls?: unknown }> | undefined,
+): boolean {
+    if (!messages?.length) return false;
+    if (messages.some((m) => m.role === "tool" || Boolean(m.tool_calls))) return false;
+    if (providerType === "Google Gemini") {
+        let userCount = 0;
+        for (const m of messages) {
+            if (m.role === "user") userCount++;
+            else if (m.role !== "system") return false;
+        }
+        return userCount === 1;
+    }
+    return true;
 }
 export function withExperimentalRequest<T>(model: ModelConfig, fn: () => T) {
     return selection.run(model, fn);
@@ -225,8 +242,7 @@ export function experimentalTransport(config: ProviderConfig, transport: typeof 
         if (!selected || selected.experimentProvider !== config.type || !experimentalModel(selected) || typeof init?.body !== "string")
             return ordinary(input, init);
         const body = JSON.parse(init.body);
-        if (body.model !== selected.modelId || !body.tools?.length || body.messages.some((m: Json) => m.role === "tool" || m.tool_calls))
-            return ordinary(input, init);
+        if (body.model !== selected.modelId || !body.tools?.length || !supportsExperimentalMessages(config.type, body.messages)) return ordinary(input, init);
         const google = config.type === "Google Gemini";
         rejectUnknown(body, [
             "model",

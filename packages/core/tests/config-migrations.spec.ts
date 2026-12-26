@@ -177,3 +177,44 @@ it("rejects an unrecognized older version without modifying its input", () => {
     expect(() => migrateConfig(source)).toThrow("缺少从版本 1.5.0 的迁移脚本");
     expect(source).toEqual({ version: "1.5.0", enableVision: false });
 });
+
+it("migrates persisted 2.0.1 typesafe evaluation settings into systemOne even after schema defaults", () => {
+    const legacy = {
+        mode: "adjust",
+        evaluationModel: { providerName: "TypeSafe", modelId: "jev-latest" },
+        timeoutMs: 4500,
+        historyLimit: 12,
+        interests: "游戏、音乐",
+        influence: 0.75,
+    };
+    const raw = { version: "2.0.1", ...modelSettings(), typesafe: legacy };
+    const validatedBeforeMigrate = Config(raw as any, { autofix: true });
+    const migratedFromRaw = migrateConfig(raw);
+    expect(migratedFromRaw.version).toBe(CONFIG_VERSION);
+    expect(migratedFromRaw.systemOne).toMatchObject(legacy);
+    expect("typesafe" in migratedFromRaw).toBe(false);
+
+    const migratedAfterSchema = Config(migrateConfig(validatedBeforeMigrate), { autofix: true });
+    expect(migratedAfterSchema.version).toBe(CONFIG_VERSION);
+    expect(migratedAfterSchema.systemOne).toMatchObject(legacy);
+    expect("typesafe" in migratedAfterSchema).toBe(false);
+});
+
+it("keeps explicit systemOne settings over stale typesafe during 2.0.1 migration", () => {
+    const explicit = {
+        mode: "observe" as const,
+        evaluationModel: { providerName: "OpenAI", modelId: "gpt-6-luna" },
+        timeoutMs: 2500,
+        historyLimit: 6,
+        interests: "编程",
+        influence: 0.4,
+    };
+    const migrated = migrateConfig({
+        version: "2.0.1",
+        ...modelSettings(),
+        typesafe: { mode: "adjust", interests: "旧兴趣" },
+        systemOne: explicit,
+    });
+    expect(migrated.systemOne).toEqual(explicit);
+    expect("typesafe" in migrated).toBe(false);
+});

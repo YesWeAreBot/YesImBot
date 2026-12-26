@@ -33,17 +33,17 @@ export interface LoggingConfig {
 
 export const LoggingConfigSchema: Schema<LoggingConfig> = Schema.object({
     local: Schema.object({
-        enabled: Schema.boolean().default(false).description("保存本地调试日志和完整错误报告"),
-        directory: Schema.string().default("data/yesimbot/debug_logs").description("日志目录，相对路径以 Koishi 工作目录为准"),
-        level: Schema.union([1, 2, 3]).default(3).description("本地日志级别：1 错误 / 2 常规 / 3 调试，独立于控制台"),
-        trace: Schema.boolean().default(false).description("另存完整对话追踪，含提示词、模型原文和工具结果"),
-        maxFileSizeMB: Schema.number().min(1).max(1024).default(10).description("单文件轮换大小（MB），一条完整记录可超出此值"),
+        enabled: Schema.boolean().default(false).description("把调试日志存到本地文件"),
+        directory: Schema.string().default("data/yesimbot/debug_logs").description("保存目录"),
+        level: Schema.union([1, 2, 3]).default(3).description("日志级别（1 错误 / 2 常规 / 3 调试）"),
+        trace: Schema.boolean().default(false).description("记录完整对话追踪（含提示词和模型原文）"),
+        maxFileSizeMB: Schema.number().min(1).max(1024).default(10).description("单文件大小上限（MB）"),
         maxFiles: Schema.natural().min(1).max(1000).default(20).description("最多保留的日志文件数"),
-        retentionDays: Schema.natural().max(3650).default(7).description("保留天数，0 表示仅按文件数清理"),
+        retentionDays: Schema.natural().max(3650).default(7).description("保留天数（0 仅按数量清理）"),
     })
         .collapse()
-        .description("本地日志（可能包含对话内容，请妥善保管）"),
-    traceToConsole: Schema.boolean().default(false).description("在 DEBUG 控制台展开对话追踪，模型响应展开，其余正文折叠"),
+        .description("本地日志（含对话内容，注意保管）"),
+    traceToConsole: Schema.boolean().default(false).description("在 DEBUG 控制台打印对话追踪"),
     level: Schema.union([
         Schema.const(LogLevel.SILENT).description("SILENT（静默）"),
         Schema.const(LogLevel.ERROR).description("ERROR（仅错误）"),
@@ -51,7 +51,7 @@ export const LoggingConfigSchema: Schema<LoggingConfig> = Schema.object({
         Schema.const(LogLevel.DEBUG).description("DEBUG（含调试详情）"),
     ])
         .default(LogLevel.INFO)
-        .description("全局日志级别：SILENT 静默 / ERROR 仅错误 / INFO 常规与告警 / DEBUG 全部调试日志"),
+        .description("控制台日志级别"),
 });
 
 const LOGGER_SEGMENT_MAP: Record<string, string> = {
