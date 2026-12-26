@@ -117,6 +117,7 @@ it("clear blocks a send resumed inside an already-running tool and its observati
         } as any,
         prompt: {} as any,
         tool: {
+            getTool: (name: string) => (name === "send_message" ? { name, parameters: Schema.object({}) } : undefined),
             invoke: async (_name: string, _params: any, session: any) => {
                 entered.resolve();
                 await hold.promise;
@@ -225,6 +226,7 @@ it("history clear stops a delayed generic encoder through the AgentCore and hear
         } as any,
         prompt: {} as any,
         tool: {
+            getTool: (name: string) => (name === "send_message" ? { name, parameters: Schema.object({}) } : undefined),
             invoke: async (_name: string, _params: any, session: any) => {
                 await session.bot.sendMessage("room", "old");
                 return { status: "success" };

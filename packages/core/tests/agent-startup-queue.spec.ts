@@ -301,7 +301,7 @@ it("limits startup triggers and frees slots on targeted reset", async () => {
 it("keeps independent completions through a reset and releases rejected tokens once", async () => {
     const f = fixture(3);
     const released: object[] = [];
-    f.core.toolService.background = { releaseCompletion: (_: unknown, token: object) => released.push(token) };
+    f.core.toolService.background = { acceptCompletion: () => true, releaseCompletion: (_: unknown, token: object) => released.push(token) };
     const reset = prepareHistoryReset(f.ctx, { type: "all" });
     const complete = (id: string, payload: object) => {
         for (const listener of f.listeners.get("agent/stimulus") ?? [])
@@ -329,7 +329,7 @@ it("keeps independent completions through a reset and releases rejected tokens o
 it("releases buffered completions on dispose even during reset", async () => {
     const f = fixture();
     const releaseCompletion = vi.fn();
-    f.core.toolService.background = { releaseCompletion };
+    f.core.toolService.background = { acceptCompletion: () => true, releaseCompletion };
     const reset = prepareHistoryReset(f.ctx, { type: "all" });
     for (const listener of f.listeners.get("agent/stimulus") ?? [])
         listener({ type: "background_task_completion", session: { platform: "qq", channelId: "g", selfId: "bot" }, payload: {} }, "owner");

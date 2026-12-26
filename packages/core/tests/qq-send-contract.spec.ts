@@ -1,13 +1,13 @@
 import { Bot, Context, h, MessageEncoder, Universal } from "koishi";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 
 import CoreUtilExtension from "../src/extension/builtin/core-util";
+import { botFixture } from "./helpers/yesimbot";
 
 // Routing contracts: satorijs/satori 4c68dc2 (QQ 4.7.5), 7606a0c (QQ 4.14.0),
 // koishi-shangxue-plugins/koishi-plugin-adapter-qq-crack c24d4aa.
 // External API calls terminate locally; encoding uses the installed Koishi lifecycle.
 async function fixture(family: "legacy" | "current" | "crack") {
-    const ctx = new Context();
     const requests: any[] = [];
     class Encoder extends MessageEncoder {
         private content = "";
@@ -41,15 +41,15 @@ async function fixture(family: "legacy" | "current" | "crack") {
     }
     class QQBot extends Bot {
         static MessageEncoder = Encoder;
-        constructor() {
-            super(ctx, {} as any, "qq");
+        constructor(scope: Context) {
+            super(scope, {} as any, "qq");
             this.user = { id: "bot", name: "bot" };
         }
         async createDirectChannel(id: string) {
             return { id: family === "crack" ? `private:${id}` : id, type: Universal.Channel.Type.DIRECT };
         }
     }
-    const bot = new QQBot();
+    const { ctx, bot } = botFixture((scope) => new QQBot(scope));
     const logger = { debug() {}, info() {}, warn() {}, error() {} };
     ctx.set("yesimbot", { logging: { getLogger: () => logger }, asset: { encode: async (text: string) => text } } as any);
     const tool = new CoreUtilExtension(ctx, {
@@ -88,7 +88,6 @@ async function fixture(family: "legacy" | "current" | "crack") {
     });
     session.setInternal("qq", {});
     await ctx.start();
-    onTestFinished(() => ctx.stop());
     return { bot, tool, session, requests };
 }
 

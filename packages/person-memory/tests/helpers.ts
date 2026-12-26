@@ -25,8 +25,9 @@ function atomicCreates(database: Context["database"]) {
 export async function fixtureContext(t: TaskContext, register: (app: Context) => void) {
     const app = new Context();
     app.plugin(memory);
-    register(app);
+    // Vitest runs cleanup in reverse order: child plugins must stop before Satori.
     t.onTestFinished(() => app.stop());
+    register(app);
     return app;
 }
 

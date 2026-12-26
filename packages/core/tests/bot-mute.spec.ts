@@ -492,6 +492,8 @@ for (const mode of ["before-send", "chunks", "upload", "explicit-target"] as con
         f.stimulus.session = bot.session({ type: "message", channel: { id: "g" }, user: { id: "user" } });
         f.world.config = { allowedChannels: [{ platform: "onebot", type: "guild", id: "g" }] };
         Object.assign(f.ctx.yesimbot, { asset: { encode: async (value: string) => value } });
+        const unregister = vi.fn<(name: string, instance: unknown) => boolean>(() => true);
+        Object.assign(f.ctx.yesimbot.tool, { register() {}, unregister });
         const tool =
             mode === "explicit-target"
                 ? new CoreUtilExtension(f.ctx, {
@@ -533,5 +535,7 @@ for (const mode of ["before-send", "chunks", "upload", "explicit-target"] as con
             expect(delivered).toBe(1);
         }
         await f.ctx.stop();
+        expect(unregister.mock.calls.map(([name]) => name)).toEqual(tool ? ["core_util"] : []);
+        expect(unregister.mock.calls[0]?.[1]).toBe(tool);
     });
 }

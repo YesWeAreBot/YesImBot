@@ -95,7 +95,11 @@ async function fixture(maxMessages = 50, keepFullTurnCount = 2) {
             return { text: JSON.stringify({ thoughts: {}, actions: [], request_heartbeat: false }), usage: { prompt_tokens: 1, completion_tokens: 1 } };
         },
     };
-    const tool: any = { getToolSchemas: () => [], invoke: async () => ({ status: "success", result: "lookup-result" }) };
+    const tool: any = {
+        getToolSchemas: () => [],
+        getTool: (name: string) => (name === "lookup" ? { name, parameters: Schema.object({}) } : undefined),
+        invoke: async () => ({ status: "success", result: "lookup-result" }),
+    };
     const builder = new PromptContextBuilder(ctx, config, {
         model,
         world,
@@ -408,6 +412,7 @@ it.skipIf(!("parametersJSONSchema" in schemaTool.getToolSchemas()[0]))(
         const f = await fixture();
         try {
             f.tool.getToolSchemas = () => schemaTool.getToolSchemas(f.session);
+            f.tool.getTool = (name: string) => schemaTool.getAvailableTools().find((tool: { name: string }) => tool.name === name);
             f.prompt.registerTemplate("agent.system", template("prompts/memgpt_v2_chat.txt"));
             await f.processor.runCycle(f.stimulus);
             const system = f.wires[0].find((message: any) => message.role === "system").content;

@@ -26,6 +26,11 @@ export class ToolOutputStore {
     private queue: Promise<unknown> = Promise.resolve();
     constructor(private readonly directory: string) {}
 
+    /** Wait for already admitted local writes and clears, not the external tools. */
+    public async drain(): Promise<void> {
+        await this.queue;
+    }
+
     public async save(text: string, owner: ToolOutputOwner, assertCurrent: () => void) {
         const operation = this.queue.then(async () => {
             assertCurrent();
@@ -37,6 +42,8 @@ export class ToolOutputStore {
                 const file = path.join(this.directory, name);
                 try {
                     if (FILE_NAME.exec(name)?.[1] !== this.boot) {
+                        // A stopped writer must not sweep files belonging to its replacement.
+                        assertCurrent();
                         await rm(file, { force: true });
                         continue;
                     }

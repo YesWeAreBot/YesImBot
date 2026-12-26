@@ -1,10 +1,10 @@
 import { Bot, Context, MessageEncoder } from "koishi";
-import { expect, it, onTestFinished } from "vitest";
+import { expect, it } from "vitest";
 
 import { guardReplyBot, withReplyTurn } from "../src/agent/reply-turn";
+import { botFixture } from "./helpers/yesimbot";
 
 async function fixture() {
-    const ctx = new Context();
     let blocked = false;
     let sent = 0;
     class Encoder extends MessageEncoder {
@@ -18,8 +18,8 @@ async function fixture() {
     }
     class TelegramBot extends Bot {
         static MessageEncoder = Encoder;
-        constructor() {
-            super(ctx, {}, "telegram");
+        constructor(scope: Context) {
+            super(scope, {}, "telegram");
             this.user = { id: "bot" };
             this.internal = {
                 sendMessage: async () => {
@@ -28,10 +28,9 @@ async function fixture() {
             };
         }
     }
-    const bot = new TelegramBot();
+    const { ctx, bot } = botFixture((scope) => new TelegramBot(scope));
     const session = bot.session({ channel: { id: "7", type: 0 }, guild: { id: "-1001" } });
     await ctx.start();
-    onTestFinished(() => ctx.stop());
     return { bot, session, blocked: () => blocked, sent: () => sent };
 }
 

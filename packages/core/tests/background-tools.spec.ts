@@ -1,13 +1,15 @@
 import { Bot, Context, Schema } from "koishi";
 import { expect, it, onTestFinished, vi } from "vitest";
 
+import { AgentCore } from "../src/agent/agent-core";
 import { withReplyTurn, guardReplySession } from "../src/agent/reply-turn";
+import { Config } from "../src/config";
 import CoreUtilExtension from "../src/extension/builtin/core-util";
 import { CoreUtilConfigSchema } from "../src/extension/builtin/core-util/config";
 import { ToolService } from "../src/extension/service";
 import { loggingStub } from "./helpers/yesimbot";
 
-async function fixture(enabled = true, maxConcurrent = 4) {
+async function fixture(enabled = true, maxConcurrent = 4, maxRetained = 20) {
     const ctx = new Context();
     let allowed = true,
         generation = 0;
@@ -38,7 +40,7 @@ async function fixture(enabled = true, maxConcurrent = 4) {
             settlement: "request",
             willingness: { succeeded: 2, failed: 0, cancelled: 0 },
             maxConcurrent,
-            maxRetained: 20,
+            maxRetained,
             timeoutMs: 5000,
         },
     };
@@ -56,8 +58,8 @@ async function fixture(enabled = true, maxConcurrent = 4) {
         message: { id: "m", content: "source" },
     });
     const tools = new ToolService(ctx, config, { world, logging: loggingStub() } as any);
-    ctx.on("agent/stimulus", (s, owner) => {
-        completions.push({ s, owner });
+    const stopCapture = ctx.on("agent/stimulus", (s, owner) => {
+        if (s.type === "background_task_completion" && tools.background?.acceptCompletion(s.session, s.payload)) completions.push({ s, owner });
     });
     onTestFinished(async () => {
         await tools.stop();
@@ -66,6 +68,8 @@ async function fixture(enabled = true, maxConcurrent = 4) {
     });
     return {
         ctx,
+        world,
+        stopCapture,
         tools,
         session,
         bot,
@@ -626,4 +630,244 @@ it("resumes with the original caller and scoped results while an independent pre
     wait.resolve();
     await drain();
     expect(f.completions).toHaveLength(1);
+});
+
+it.each(["serialized", "wrong-session", "old-request"])("protects a pending continuation against release via %s", async (mode) => {
+    const f = await fixture(true, 1, 1);
+    add(f, async ({ value }: { value: string }) => ({ status: "success", result: value }));
+    const background = f.tools.background!;
+    const complete = async (value: string) => {
+        background.start(f.session, "read_slow", { value }, "same");
+        background.sealRequest(f.session, "same");
+        await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+        return f.completions.shift().s.payload;
+    };
+    const readThenEvict = async () => {
+        const old = await complete("old");
+        expect((await background.readContinuation(f.session, old)).tasks[0].resultPreview).toBe("old");
+        const spacer = background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch");
+        await vi.waitFor(() => expect(background.query(f.session, spacer.id)).toMatchObject({ state: "succeeded" }));
+        return old;
+    };
+    const previous = mode === "old-request" ? await readThenEvict() : undefined;
+    const current = await complete("new");
+    if (mode === "wrong-session") {
+        const other = f.bot.session({ type: "message", channel: { id: "7", type: 0 }, guild: { id: "-2002" }, user: { id: "u" } });
+        background.consumeCompletion(other, current);
+    } else {
+        background.releaseCompletion(f.session, previous ?? JSON.parse(JSON.stringify(current)));
+    }
+    expect(() => background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch")).toThrow(/retained history limit/);
+    expect(background.consumeCompletion(f.session, current)).toBe(true);
+    expect((await background.readContinuation(f.session, current)).tasks[0].resultPreview).toBe("new");
+    expect(background.start(f.session, "read_slow", {}, undefined, undefined, "prefetch").id).toBeTruthy();
+});
+
+it("does not readmit a discarded completion from a scheduler copy", async () => {
+    const f = await fixture(true, 1, 1);
+    add(f, async () => ({ status: "success" }));
+    const background = f.tools.background!;
+    background.start(f.session, "read_slow", {});
+    await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+    const original = f.completions[0].s.payload;
+    background.releaseCompletion(f.session, { ...original });
+    expect(background.consumeCompletion(f.session, original)).toBeUndefined();
+    expect(background.isCompletionCurrent(f.session, original)).toBe(false);
+    expect(background.start(f.session, "read_slow", {}).id).toBeTruthy();
+});
+
+it("retires an admitted completion if discarded while validating the result", async () => {
+    const f = await fixture(true, 1, 1);
+    const revision = deferred();
+    const check = vi.fn<() => Promise<boolean>>(() => revision.promise);
+    f.tools.registerTool({
+        name: "read_slow",
+        description: "read",
+        parameters: Schema.object({}),
+        execute: async () => ({ status: "success", result: "done" }),
+        isResultCurrent: check,
+        background: true,
+    });
+    const background = f.tools.background!;
+    background.start(f.session, "read_slow", {});
+    await vi.waitFor(() => expect(f.completions).toHaveLength(1));
+    const payload = f.completions[0].s.payload;
+    expect(background.consumeCompletion(f.session, payload)).toBe(true);
+    const reading = background.readContinuation(f.session, payload);
+    expect(check).toHaveBeenCalled();
+    background.releaseCompletion(f.session, { ...payload });
+    revision.resolve(true);
+    await expect(reading).rejects.toThrow(/续接已失效/);
+    expect(background.isCompletionCurrent(f.session, payload)).toBe(false);
+    expect(background.start(f.session, "read_slow", {}).id).toBeTruthy();
+});
+
+async function delivery(maxRetained: number) {
+    const f = await fixture(true, 1, maxRetained);
+    f.stopCapture();
+    add(f, async () => ({ status: "success", result: "done" }));
+    const bg = f.tools.background!;
+    const complete = async () => {
+        const task = bg.start(f.session, "read_slow", {});
+        await vi.waitFor(() => expect(bg.query(f.session, task.id)).toMatchObject({ state: "succeeded" }));
+        return task.id;
+    };
+    const prefetch = () => bg.start(f.session, "read_slow", {}, undefined, undefined, "prefetch");
+    const listen = (owner = "instance") => {
+        const config = Config({});
+        config.pendingTriggerCapacity = 1;
+        config.backgroundTools = { ...f.config.backgroundTools, completionQueueCapacity: 1 };
+        const core = new AgentCore(f.ctx, config, {
+            logging: loggingStub(),
+            world: { ...f.world, stimulusOwnerId: owner, isBotMuted: () => false } as any,
+            model: { useChatGroup: () => ({}) } as any,
+            prompt: {} as any,
+            tool: f.tools,
+            asset: {} as any,
+            memory: {} as any,
+        });
+        onTestFinished(() => core.stop());
+        return core;
+    };
+    return { ...f, bg, complete, prefetch, listen };
+}
+
+it.each(["absent", "observer", "foreign", "stopped", "throws"])("releases a completion without an owner: %s", async (mode) => {
+    const f = await delivery(1);
+    if (mode === "foreign") f.listen("another-instance");
+    if (mode === "stopped") await f.listen().stop();
+    if (mode !== "absent")
+        f.ctx.on("agent/stimulus", (s) => {
+            f.completions.push(s);
+            if (mode === "throws") throw new Error("listener failed before handoff");
+        });
+    const id = await f.complete();
+    expect(f.completions).toHaveLength(mode === "absent" ? 0 : 1);
+    expect(f.bg.query(f.session, id)).toMatchObject({ state: "succeeded" });
+    expect(f.prefetch().id).toBeTruthy();
+    expect(f.bg.isCompletionCurrent(f.session, f.completions[0]?.payload)).toBe(false);
+});
+
+it("keeps the accepted startup completion and evicts only the overflow", async () => {
+    const f = await delivery(2);
+    const core = f.listen();
+    f.ctx.on("agent/stimulus", (s) => {
+        f.completions.push(s);
+    });
+    const first = await f.complete();
+    const second = await f.complete();
+    expect(f.bg.isCompletionCurrent(f.session, f.completions[0].payload)).toBe(true);
+    expect(f.bg.isCompletionCurrent(f.session, f.completions[1].payload)).toBe(false);
+    f.prefetch();
+    expect(f.bg.query(f.session, first)).toMatchObject({ state: "succeeded" });
+    expect(() => f.bg.query(f.session, second)).toThrow(/not found/);
+    await core.stop();
+    expect(f.bg.isCompletionCurrent(f.session, f.completions[0].payload)).toBe(false);
+});
+
+it("does not discard the original when a startup queue receives a copy at capacity", async () => {
+    const f = await delivery(1);
+    f.listen();
+    f.ctx.on("agent/stimulus", (s) => {
+        f.completions.push(s);
+    });
+    await f.complete();
+    const original = f.completions[0];
+    f.ctx.emit(f.session, "agent/stimulus", { ...original, payload: { ...original.payload } }, "instance");
+    expect(f.bg.isCompletionCurrent(f.session, original.payload)).toBe(true);
+    expect(f.prefetch).toThrow(/retained history limit/);
+});
+
+it("keeps scheduled completions through overflow and a failing observer after handoff", async () => {
+    const f = await delivery(3);
+    const core = f.listen();
+    const hold = deferred();
+    onTestFinished(() => hold.resolve());
+    const cycles: string[] = [];
+    (core as any).stimulusReady = true;
+    (core as any).processor.runCycle = async ({ payload }: { payload: { taskIds: string[] } }) => {
+        cycles.push(payload.taskIds[0]);
+        await hold.promise;
+        return false;
+    };
+    f.ctx.on("agent/stimulus", (s) => {
+        f.completions.push(s);
+        throw new Error("listener failed after handoff");
+    });
+    const first = await f.complete();
+    const second = await f.complete();
+    const overflow = await f.complete();
+    expect(cycles).toEqual([first]);
+    expect(f.completions.map((s) => f.bg.isCompletionCurrent(f.session, s.payload))).toEqual([true, true, false]);
+    f.prefetch();
+    expect(() => f.bg.query(f.session, overflow)).toThrow(/not found/);
+    hold.resolve();
+    await vi.waitFor(() => expect(cycles).toEqual([first, second]));
+    await vi.waitFor(() => expect(f.completions.every((s) => !f.bg.isCompletionCurrent(f.session, s.payload))).toBe(true));
+});
+
+it("releases the pin when owner admission before scheduling fails", async () => {
+    const f = await delivery(1);
+    const core = f.listen();
+    (core as any).stimulusReady = true;
+    const check = vi.fn<() => boolean>(() => {
+        throw new Error("failed mute lookup");
+    });
+    (core as any).worldState.isBotMuted = check;
+    await f.complete();
+    expect(check).toHaveBeenCalledOnce();
+    expect(f.prefetch().id).toBeTruthy();
+});
+
+it("ignores a stale duplicate instead of retiring the running completion", async () => {
+    const f = await delivery(1);
+    const core = f.listen();
+    const hold = deferred();
+    onTestFinished(() => hold.resolve());
+    const run = vi.fn<() => Promise<boolean>>(async () => {
+        await hold.promise;
+        return true;
+    });
+    (core as any).stimulusReady = true;
+    (core as any).processor.runCycle = run;
+    f.ctx.on("agent/stimulus", (s) => {
+        f.completions.push(s);
+    });
+    await f.complete();
+    expect(run).toHaveBeenCalledOnce();
+    const original = f.completions[0];
+    f.ctx.emit(f.session, "agent/stimulus", { ...original, historyGeneration: -1, payload: { ...original.payload } }, "instance");
+    expect(f.bg.isCompletionCurrent(f.session, original.payload)).toBe(true);
+    expect(f.prefetch).toThrow(/retained history limit/);
+    hold.resolve();
+    await vi.waitFor(() => expect(f.bg.isCompletionCurrent(f.session, original.payload)).toBe(false));
+    expect(run).toHaveBeenCalledOnce();
+    expect(f.prefetch().id).toBeTruthy();
+});
+
+it.each(["generation", "mute"])("continues startup replay and frees a rejected completion on %s lookup failure", async (lookup) => {
+    const f = await delivery(2);
+    const core = f.listen();
+    (core as any).config.pendingTriggerCapacity = 2;
+    const cycles: string[] = [];
+    (core as any).processor.runCycle = async ({ payload }: { payload: { taskIds: string[] } }) => {
+        cycles.push(payload.taskIds[0]);
+        return false;
+    };
+    f.ctx.on("agent/stimulus", (s) => {
+        f.completions.push(s);
+    });
+    await f.complete();
+    const kept = await f.complete();
+    expect(f.prefetch).toThrow(/retained history limit/);
+    const fail = () => {
+        throw new Error("first buffered completion failed: " + lookup);
+    };
+    if (lookup === "generation") vi.spyOn(f.world.l2_manager, "getHistoryGeneration").mockImplementationOnce(fail);
+    else vi.spyOn((core as any).worldState, "isBotMuted").mockImplementationOnce(fail);
+    (core as any).stimulusReady = true;
+    (core as any).drainBufferedStimuli();
+    await vi.waitFor(() => expect(cycles).toEqual([kept]));
+    await vi.waitFor(() => expect(f.completions.every((s) => !f.bg.isCompletionCurrent(f.session, s.payload))).toBe(true));
+    expect(f.prefetch().id).toBeTruthy();
 });

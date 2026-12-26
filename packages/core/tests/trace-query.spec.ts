@@ -35,7 +35,10 @@ it("returns a useful missing-provider error through real Koishi command dispatch
     const app = new Context();
     t.onTestFinished(() => app.stop());
     app.plugin(memory);
-    app.plugin((pluginMock as any).default ?? pluginMock);
+    const adapter = app.plugin((pluginMock as any).default ?? pluginMock);
+    t.onTestFinished(() => {
+        adapter.dispose();
+    });
     app.plugin((ctx) => registerHistoryInspection(ctx, ctx.command("history", "历史", { authority: 3 })));
     await app.start();
     await app.mock.initUser("admin", 3);

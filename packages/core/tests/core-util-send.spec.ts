@@ -10,7 +10,7 @@ import { MessageDeliveryError } from "../src/shared/message-delivery";
 import { EventListenerManager } from "../src/world/event-listener";
 import { readMessageWindowPage } from "../src/world/message-window";
 import { WorldStateService } from "../src/world/service";
-import { loggingStub } from "./helpers/yesimbot";
+import { botFixture, loggingStub } from "./helpers/yesimbot";
 
 function setup(send: (...args: any[]) => Promise<string[]> = async () => ["sent"]) {
     const events: any[] = [];
@@ -396,7 +396,7 @@ for (const guarded of [false, true]) {
         class Sender extends Bot {
             static MessageEncoder = OneBotMessageEncoder;
         }
-        app.plugin((ctx) => {
+        const adapter = app.plugin((ctx) => {
             bot = new Sender(ctx, {} as any, "onebot");
             bot.user = { id: "bot" };
             bot.internal = { sendGroupMsg: async () => "confirmed" };
@@ -430,12 +430,12 @@ for (const guarded of [false, true]) {
             expect(page.anchor.content).toBe("actual encoded paragraph");
             expect(page.anchor.sender.id).toBe("bot");
         } finally {
+            adapter.dispose();
             await app.stop();
         }
     });
 
     it(`records successful encoder split content with reply guard ${guarded}`, async () => {
-        const ctx = new Context();
         class Encoder extends MessageEncoder {
             async visit() {
                 this.results.push({ id: "text", content: "hello" }, { id: "image", elements: [h.image("https://test.invalid/a.png")] });
@@ -445,7 +445,7 @@ for (const guarded of [false, true]) {
         class SendingBot extends Bot {
             static MessageEncoder = Encoder;
         }
-        const bot = new SendingBot(ctx, {} as any, "slack");
+        const { bot } = botFixture((scope) => new SendingBot(scope, {} as any, "slack"));
         bot.user = { id: "bot" };
         const f = setup();
         f.ctx.bots = [bot];
@@ -457,17 +457,15 @@ for (const guarded of [false, true]) {
             { id: "text", content: "hello" },
             { id: "image", content: '<img src="https://test.invalid/a.png"/>' },
         ]);
-        await ctx.stop();
     });
 }
 
 for (const partial of [false, true])
     it(`does not assign the attempted paragraph to OneBot split receipts with partial failure ${partial}`, async () => {
-        const app = new Context();
         class Sender extends Bot {
             static MessageEncoder = OneBotMessageEncoder;
         }
-        const bot = new Sender(app, {} as any, "onebot");
+        const { bot } = botFixture((scope) => new Sender(scope, {} as any, "onebot"));
         bot.user = { id: "bot" };
         let requests = 0;
         bot.internal = {
@@ -487,7 +485,6 @@ for (const partial of [false, true])
         expect(result.status).toBe(partial ? "error" : "success");
         expect(requests).toBe(2);
         expect(f.events.map((event) => event[2].event.message.content)).toEqual(partial ? [""] : ["", ""]);
-        await app.stop();
     });
 
 it("leaves split receipt content unknown when an adapter returns only IDs", async () => {

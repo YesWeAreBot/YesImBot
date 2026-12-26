@@ -99,13 +99,16 @@ it("injects scoped task snapshots and completion metadata into each prompt conte
     expect(result.worldState.backgroundTasks).toBeUndefined();
     expect(result.worldState.triggerContext).toMatchObject({ isBackgroundTaskCompletion: true, tasks: [{ id: "one", state: "succeeded" }] });
 });
-it("revalidates queued completion ownership before entering a model cycle", async () => {
+it.each(["current", "revoked"] as const)("checks a %s completion before the cycle and preserves its outcome through cleanup", async (state) => {
     vi.useFakeTimers();
     const { Context } = await import("koishi");
     const { Config } = await import("../src/config");
     const ctx = new Context();
     const f = fixture();
     let cycles = 0;
+    const release = vi.fn<() => void>(f.invalidate);
+    f.core.toolService.background.releaseCompletion = release;
+    const decisions = vi.fn<(_stimulus: unknown, update: unknown) => void>();
     const core = new AgentCore(ctx, Config({ debounceMs: 1 }), {
         logging: loggingStub(),
         world: { isBotMuted: () => false } as any,
@@ -115,17 +118,24 @@ it("revalidates queued completion ownership before entering a model cycle", asyn
         asset: {} as any,
         memory: {} as any,
     });
+    (core as any).recordDecision = decisions;
     (core as any).processor = {
         runCycle: async () => {
             cycles++;
-            return false;
+            return true;
         },
     };
-    f.invalidate();
-    (core as any).scheduler.schedule(f.stimulus);
-    await vi.advanceTimersByTimeAsync(5);
-    expect(cycles).toBe(0);
-    await core.stop();
-    await ctx.stop();
-    vi.useRealTimers();
+    try {
+        if (state === "revoked") f.invalidate();
+        (core as any).scheduler.schedule(f.stimulus);
+        await vi.advanceTimersByTimeAsync(5);
+        const current = state === "current";
+        expect(cycles).toBe(current ? 1 : 0);
+        expect(release).toHaveBeenCalledTimes(1);
+        expect(decisions).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ stage: current ? "completed" : "cancelled", success: current }));
+    } finally {
+        await core.stop();
+        await ctx.stop();
+        vi.useRealTimers();
+    }
 });

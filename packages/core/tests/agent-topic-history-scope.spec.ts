@@ -1,3 +1,4 @@
+import { Schema } from "koishi";
 import { expect, it } from "vitest";
 
 import { replyKey } from "../src/agent/reply-control";
@@ -118,6 +119,7 @@ it("binds heartbeat clear watches and all interaction writes to canonical topic 
             }),
         },
         toolService: {
+            getTool: (name: string) => (name === "send_message" ? { name, parameters: Schema.object({}) } : undefined),
             invoke: async (_name: string, _params: any, session: any) => {
                 transported.push([session.channelId, session.guildId]);
                 return { status: "success" };
