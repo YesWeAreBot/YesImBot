@@ -197,15 +197,26 @@ export class LoggerService extends YesImBotService<Config> {
                     const display =
                         entry.kind === "model.response"
                             ? data
-                            : {
-                                  requestId: header.requestId,
-                                  wireRequest: header.wireRequest,
-                                  provider: header.provider,
-                                  model: header.model,
-                                  omitted: header.omitted,
-                                  bytes: header.bytes,
-                                  body: "……",
-                              };
+                            : entry.kind === "model.retry_decision"
+                              ? {
+                                    provider: header.provider,
+                                    model: header.model,
+                                    attempt: header.attempt,
+                                    code: header.code,
+                                    httpStatus: header.httpStatus,
+                                    reason: header.reason,
+                                    willRetry: header.willRetry,
+                                    delayMs: header.delayMs,
+                                }
+                              : {
+                                    requestId: header.requestId,
+                                    wireRequest: header.wireRequest,
+                                    provider: header.provider,
+                                    model: header.model,
+                                    omitted: header.omitted,
+                                    bytes: header.bytes,
+                                    body: "……",
+                                };
                     const safe = sanitizeDiagnostic({ prefix, ...entry, data: display }, this.knownSecrets);
                     traceLogger.debug("%s %s\n%s", safe.prefix, safe.kind, JSON.stringify(safe, null, 2));
                 }

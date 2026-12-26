@@ -1,13 +1,7 @@
 import type { Config } from "../config/index";
-import { eligibleForDynamicContext } from "../model/config";
+import { eligibleForDynamicContext, isModelReference } from "../model/config";
 
 type ReferenceIssue = { path: string; message: string; signature: string; detail?: string };
-
-export function isModelReference(value: unknown): value is { providerName: string; modelId: string } {
-    if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-    const ref = value as Record<string, unknown>;
-    return typeof ref.providerName === "string" && !!ref.providerName.trim() && typeof ref.modelId === "string" && !!ref.modelId.trim();
-}
 
 export function findBrokenModelReferences(config: Config): ReferenceIssue[] {
     const providers = config.providers ?? [];

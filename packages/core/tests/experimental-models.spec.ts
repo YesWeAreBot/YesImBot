@@ -188,3 +188,22 @@ it.each(["DeepSeek", "Google Gemini"])("requires explicit unique provider/model 
     policy.models = [row];
     expect(active()).toBe(true);
 });
+
+it("does not invent a complete usage total when a DeepSeek search round omits input", async () => {
+    const f = await fixture("DeepSeek", "deepseek-flash", { deferredTools: ["lookup"] }, [
+        {
+            status: "completed",
+            output: [{ type: "tool_search_call", execution: "client", call_id: "s", arguments: { query: "lookup" } }],
+            usage: { output_tokens: 0 },
+        },
+        {
+            status: "completed",
+            output: [{ type: "function_call", name: "lookup", call_id: "t", arguments: "{}" }],
+            usage: { input_tokens: 5, output_tokens: 3 },
+        },
+    ]);
+    const reply = await f.ask(["send_message", "lookup"]);
+    expect(reply.usage?.prompt_tokens).toBeUndefined();
+    expect(reply.usage?.total_tokens).toBeUndefined();
+    expect(reply.usage?.completion_tokens).toBe(3);
+});

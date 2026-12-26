@@ -5,7 +5,7 @@ import { SystemOneEvaluator } from "../src/agent/typesafe";
 import { prepareHistoryReset } from "../src/world/history-reset";
 import { loggingStub } from "./helpers/yesimbot";
 
-function fixture() {
+function fixture(pendingTriggerCapacity = 256) {
     const listeners = new Map<string, Function[]>();
     let finish!: () => void;
     const initialized = new Promise<void>((resolve) => {
@@ -31,7 +31,7 @@ function fixture() {
         setInterval: () => () => {},
         database: { get: () => initialized.then(() => []), upsert: async () => {}, remove: async () => {} },
     };
-    const core: any = new AgentCore(ctx, {} as any, {
+    const core: any = new AgentCore(ctx, { pendingTriggerCapacity } as any, {
         logging: loggingStub(),
         world: { stimulusOwnerId: "owner", isChannelAllowed: () => true, l2_manager: { getHistoryGeneration: () => generation } } as any,
         model: { useChatGroup: () => ({}) } as any,
@@ -283,3 +283,57 @@ it.each(["completed", "explicit_silence", "failed", "reminder_invalidated"])(
         expect(after).not.toHaveBeenCalled();
     },
 );
+
+it("limits startup triggers and frees slots on targeted reset", async () => {
+    const f = fixture(2);
+    f.emit("one");
+    f.emit("two");
+    f.emit("overflow");
+    expect(f.core.bufferedStimuli.size).toBe(2);
+    const reset = prepareHistoryReset(f.ctx, { platform: "qq", channelId: "g" });
+    f.emit("after");
+    await reset.finish();
+    f.finish();
+    await f.core.start();
+    expect(f.received).toEqual(["after"]);
+});
+
+it("keeps independent completions through a reset and releases rejected tokens once", async () => {
+    const f = fixture(3);
+    const released: object[] = [];
+    f.core.toolService.background = { releaseCompletion: (_: unknown, token: object) => released.push(token) };
+    const reset = prepareHistoryReset(f.ctx, { type: "all" });
+    const complete = (id: string, payload: object) => {
+        for (const listener of f.listeners.get("agent/stimulus") ?? [])
+            listener({ type: "background_task_completion", session: { platform: "qq", channelId: "g", selfId: "bot", messageId: id }, payload }, "owner");
+    };
+    const a = {},
+        b = {},
+        c = {};
+    f.emit("old");
+    complete("a", a);
+    complete("b", b);
+    complete("duplicate", a);
+    complete("overflow", c);
+    f.emit("latest");
+    expect(released).toHaveLength(1);
+    expect(released[0]).toBe(c);
+    f.finish();
+    await f.core.start();
+    expect(f.received).toEqual([]);
+    await reset.finish();
+    expect(f.received).toEqual(["a", "b", "latest"]);
+    expect(f.core.bufferedStimuli.size).toBe(0);
+});
+
+it("releases buffered completions on dispose even during reset", async () => {
+    const f = fixture();
+    const releaseCompletion = vi.fn();
+    f.core.toolService.background = { releaseCompletion };
+    const reset = prepareHistoryReset(f.ctx, { type: "all" });
+    for (const listener of f.listeners.get("agent/stimulus") ?? [])
+        listener({ type: "background_task_completion", session: { platform: "qq", channelId: "g", selfId: "bot" }, payload: {} }, "owner");
+    for (const listener of f.listeners.get("dispose") ?? []) listener();
+    await reset.finish();
+    expect(releaseCompletion).toHaveBeenCalledTimes(1);
+});

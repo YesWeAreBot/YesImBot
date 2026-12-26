@@ -14,7 +14,7 @@ import type { LoggerService } from "../logger";
 import { withConversationLog } from "../logger/conversation";
 import { isConversationReportEnabled, recordConversationReport } from "../logger/conversation-report";
 import { ChatModelSwitcher } from "../model";
-import { isRejectedFinishReason, type ValidationOptions } from "../model/chat-model";
+import { assertValidFinish, type ValidationOptions } from "../model/chat-model";
 import { withInteractionCycle, recordInteractionResult } from "../model/native/experimental";
 import { withUsageScope } from "../model/usage";
 import { PromptService } from "../prompt";
@@ -597,11 +597,10 @@ export class HeartbeatProcessor {
      * 解析并验证来自LLM的响应
      */
     private parseAndValidateResponse(llmRawResponse: GenerateTextResult, cid: string, reportError = true): Omit<AgentResponse, "observations"> | null {
-        if (isRejectedFinishReason(llmRawResponse.finishReason)) {
-            const finishError = new AppError(ErrorDefinitions.LLM.REQUEST_FAILED, {
-                args: [`模型响应异常结束：${llmRawResponse.finishReason}`],
-                context: { finishReason: llmRawResponse.finishReason, cid },
-            });
+        try {
+            assertValidFinish(llmRawResponse.finishReason);
+        } catch (finishError) {
+            if (finishError instanceof AppError) finishError.addContext({ cid });
             if (reportError) handleError(this.logger, finishError, `解析LLM响应时 (CID: ${cid})`);
             return null;
         }
@@ -726,6 +725,7 @@ export class HeartbeatProcessor {
             });
             assertReplyTurn();
             this.contextBuilder.commitMultimodalUsage?.(messages);
+            assertValidFinish(response.finishReason);
             if (response.toolCalls?.length) recordConversationReport("model.native_plan", { turnId, attempt: attempt + 1, calls: response.toolCalls });
             if (!response.toolCalls?.length) {
                 let toolMarkup = false;

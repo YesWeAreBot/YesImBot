@@ -18,7 +18,7 @@ type WithDispose<T> = T & { dispose: () => void };
 export class StimulusScheduler {
     private readonly logger: Logger;
     private readonly runningTasks = new Set<string>();
-    private readonly debouncedReplyTasks = new Map<string, WithDispose<(stimulus: AgentStimulus<any>) => void>>();
+    private readonly debouncedReplyTasks = new Map<string, WithDispose<(entry: { stimulus: AgentStimulus<any>; stack?: string }) => void>>();
     private readonly skippedStimulus = new Map<string, AgentStimulus<any>>();
     private readonly deferredExpiry = new Map<string, NodeJS.Timeout>();
     private readonly deferredTimers = new Map<string, NodeJS.Timeout>();
@@ -108,36 +108,30 @@ export class StimulusScheduler {
             this.removeWaiting(channelKey);
         }
 
-        const schedulingStack = new Error("Scheduling context stack").stack;
-
-        // 将堆栈传递给任务
-        this.getDebouncedTask(channelKey, schedulingStack)(stimulus);
+        this.debounceTrigger(channelKey, stimulus);
     }
 
-    private getDebouncedTask(channelKey: string, schedulingStack?: string): WithDispose<(stimulus: AgentStimulus<any>) => void> {
-        let debouncedTask = this.debouncedReplyTasks.get(channelKey);
-        if (!debouncedTask) {
-            debouncedTask = this.ctx.debounce(
-                (stimulus: AgentStimulus<any>) => this.executeTask(channelKey, stimulus, schedulingStack),
-                this.config.debounceMs,
-            );
-            this.debouncedReplyTasks.set(channelKey, debouncedTask);
+    private debounceTrigger(channelKey: string, stimulus: AgentStimulus<any>): void {
+        const old = this.pendingStimuli.get(channelKey);
+        if (this.keepMention(old, stimulus)) {
+            this.logger.debug("调度 · 合并消息期间保留先前的 @ 消息");
+            return;
         }
-        // 跟踪防抖替代结果，不改变调度时序。
-        const tracked = ((stimulus: AgentStimulus<any>) => {
-            const old = this.pendingStimuli.get(channelKey);
-            if (this.keepMention(old, stimulus)) {
-                this.logger.debug("调度 · 合并消息期间保留先前的 @ 消息");
-                return;
-            }
-            if (old && old !== stimulus) this.observe?.(old, "cancelled", "debounce_replaced");
-            this.pendingStimuli.set(channelKey, stimulus);
-            this.observe?.(stimulus, "debounced");
-            this.logger.debug("调度 · 已进入消息合并窗口");
-            debouncedTask(stimulus);
-        }) as WithDispose<(stimulus: AgentStimulus<any>) => void>;
-        tracked.dispose = () => debouncedTask.dispose();
-        return tracked;
+        if (old && old !== stimulus) this.observe?.(old, "cancelled", "debounce_replaced");
+        let task = this.debouncedReplyTasks.get(channelKey);
+        if (!task) {
+            task = this.ctx.debounce(({ stimulus: current, stack }: { stimulus: AgentStimulus<any>; stack?: string }) => {
+                if (this.debouncedReplyTasks.get(channelKey) !== task || this.pendingStimuli.get(channelKey) !== current) return;
+                this.debouncedReplyTasks.delete(channelKey);
+                task?.dispose();
+                return this.executeTask(channelKey, current, stack);
+            }, this.config.debounceMs);
+            this.debouncedReplyTasks.set(channelKey, task);
+        }
+        this.pendingStimuli.set(channelKey, stimulus);
+        this.observe?.(stimulus, "debounced");
+        this.logger.debug("调度 · 已进入消息合并窗口");
+        task({ stimulus, stack: new Error("Scheduling context stack").stack });
     }
 
     public cancelMatching(matches: (stimulus: AgentStimulus<any>) => boolean, reason: string): void {
@@ -241,7 +235,7 @@ export class StimulusScheduler {
         const queue = this.completionStimuli.get(stimulus.channelCid) ?? [];
         // Keep the original session, completion token and task IDs together.
         if (queue.some((queued) => queued.payload === stimulus.payload)) return;
-        if (queue.length >= (this.config.backgroundTools?.maxRetained ?? 128)) {
+        if (queue.length >= (this.config.backgroundTools?.completionQueueCapacity ?? 128)) {
             this.observe?.(stimulus, "cancelled", "background_queue_full");
             this.logger.warn(`后台续接队列已满 · 会话 ${stimulus.channelCid} · 请求 ${stimulus.payload?.requestId}`);
             return;
@@ -363,7 +357,7 @@ export class StimulusScheduler {
             // 防抖期间仍可合并新消息，真正开始执行时才获取频道锁。
             withConversationReport(skippedStimulus!.reportTrace, () =>
                 withConversationLog(skippedStimulus!.session, (skippedStimulus as { decisionId?: string }).decisionId, () =>
-                    this.getDebouncedTask(channelKey)(skippedStimulus!),
+                    this.debounceTrigger(channelKey, skippedStimulus!),
                 ),
             );
         } else if (this.config.newMessageStrategy === "deferred" && this.skippedStimulus.has(channelKey)) {

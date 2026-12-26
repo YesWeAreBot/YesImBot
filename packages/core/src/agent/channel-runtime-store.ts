@@ -27,24 +27,10 @@ export class ChannelRuntimeStore {
     public readonly activeTurns = new Map<string, AbortController>();
     public readonly activeTurnSettlements = new Map<string, Promise<void>>();
     public readonly pendingAssessments = new Map<string, PendingAssessmentEntry>();
-    public readonly startupStimuli: QueuedStimulusEntry[] = [];
+    public readonly bufferedStimuli = new Map<string | object, QueuedStimulusEntry>();
     public readonly historyTargets = new Map<string, HistoryTargetEntry>();
-    public readonly resetStimuli = new Map<string, QueuedStimulusEntry>();
     public readonly resettingHistory = new Set<HistoryResetScope>();
     public readonly continuationReads = new Map<string, Promise<void>>();
     public readonly continuationEpochs = new Map<string, object>();
     public readonly activeDecisionIds = new Map<string, string>();
-
-    public clearStoppedState(cancelAssessment: (channelCid: string) => void, cancelDecision: (decisionId: string) => void): void {
-        this.startupStimuli.length = 0;
-        this.resetStimuli.clear();
-        this.historyTargets.clear();
-        for (const channelCid of this.pendingAssessments.keys()) cancelAssessment(channelCid);
-        this.activeTurns.forEach((controller) => controller.abort(new Error("插件已停止")));
-        this.activeTurns.clear();
-        for (const id of this.activeDecisionIds.values()) cancelDecision(id);
-        this.activeDecisionIds.clear();
-        this.continuationReads.clear();
-        this.continuationEpochs.clear();
-    }
 }

@@ -69,9 +69,8 @@ it("decision journal closes even if reply-control persistence fails during stop"
         activeTurnSettlements: new Map(),
         resettingHistory: new Set(),
         historyTargets: new Map(),
-        resetStimuli: new Map(),
+        bufferedStimuli: new Map(),
         pendingAssessments: new Map(),
-        startupStimuli: [],
         activeTurns: new Map(),
         activeDecisionIds: new Map(),
         topics: { dispose() {} },
@@ -102,4 +101,21 @@ it("request purpose stays local and cannot enter the provider request parameters
     });
     const options = m.buildChatOptions({ messages: [], requestPurpose: "话题分析" });
     expect(options.requestPurpose).toBeUndefined();
+});
+
+it("preserves the startup queue identity and releases only discarded completions", () => {
+    const agent = Object.create(AgentCore.prototype);
+    const released: string[] = [];
+    agent.toolService = { background: { releaseCompletion: (_: unknown, id: string) => released.push(id) } };
+    const queue = ["a", "b", "a", "c"].map((payload) => ({ stimulus: { type: "background_task_completion", session: { channelId: payload }, payload } }));
+    agent.bufferedStimuli = new Map(queue.map((entry) => [entry, entry]));
+    const original = agent.bufferedStimuli;
+    agent.matchesHistory = (session: any) => session.channelId === "a";
+    agent.discardBufferedStimuli({ channelId: "a" });
+    expect(agent.bufferedStimuli).toBe(original);
+    expect([...original.values()].map((x) => x.stimulus.payload)).toEqual(["b", "c"]);
+    expect(released).toEqual(["a", "a"]);
+    agent.discardBufferedStimuli();
+    expect(released).toEqual(["a", "a", "b", "c"]);
+    expect(original.size).toBe(0);
 });

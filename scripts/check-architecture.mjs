@@ -72,6 +72,7 @@ for (const file of files) visit(file);
 // 2. shared must have 0 outgoing edges; contracts may only depend on shared
 for (const [key, list] of edges.entries()) {
     const [src, dst] = key.split("->");
+    if (src === "model" && dst === "commands") violations.push(`Model code must not depend on commands: ${list[0]}`);
     if (src === "shared") {
         violations.push(`Layer violation: shared must have 0 outgoing imports, found ${key} (${list[0]})`);
     }

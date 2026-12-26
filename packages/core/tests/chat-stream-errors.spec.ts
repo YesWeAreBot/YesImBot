@@ -64,6 +64,7 @@ it("preserves HTTP 429 instead of reporting an empty stream", async () => {
     const error = await failure(model);
     expect(error.code).toBe(ErrorDefinitions.LLM.RATE_LIMIT_EXCEEDED.code);
     expect(error.context?.httpStatus).toBe(429);
+    expect(error.context?.retryAfterMs).toBe(3000);
     expect(error.cause).toBeDefined();
     expect(requests()).toBe(1);
 });
@@ -847,4 +848,25 @@ it("preserves an upstream abort after approved text when tool availability requi
             tools: [{ type: "function", function: { name: "lookup", parameters: { type: "object" } }, execute: async () => "unused" }],
         }),
     ).rejects.toMatchObject({ code: ErrorDefinitions.LLM.REQUEST_FAILED.code });
+});
+
+it("retains the upstream status separately from the stream HTTP status", async () => {
+    const { model } = fixture(() => sse(done));
+    const upstream = new AppError(ErrorDefinitions.LLM.RATE_LIMIT_EXCEEDED, { context: { httpStatus: 429, retryAfterMs: 700 } });
+    await expect((model as any)._wrapAndThrow(upstream, "request", true, { httpStatus: 200 })).rejects.toMatchObject({
+        context: { httpStatus: 429, retryAfterMs: 700, streamDiagnostics: { httpStatus: 200 } },
+    });
+});
+
+it("does not let a later stop erase an earlier rejected finish", async () => {
+    const { model } = fixture(() => sse(frame({ content: "partial" }, "length") + frame({}, "stop") + done));
+    await expect(model.chat({ messages: [], singleStep: true, stream: true })).rejects.toMatchObject({ context: { finishReason: "length" } });
+});
+it.each([true, false])("rejects refusals accompanied by native calls (stream=%s)", async (stream) => {
+    const tool = { index: 0, id: "one", type: "function", function: { name: "lookup", arguments: "{}" } };
+    const message = { role: "assistant", refusal: "declined", tool_calls: [tool] };
+    const { model } = fixture(() =>
+        stream ? sse(frame(message, "tool_calls") + done) : Response.json({ choices: [{ message, finish_reason: "tool_calls" }] }),
+    );
+    await expect(model.chat({ messages: [], singleStep: true, stream })).rejects.toMatchObject({ context: { finishReason: "refusal" } });
 });

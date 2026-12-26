@@ -254,3 +254,16 @@ it("ignores completion of an old closed-state request while a recovery probe is 
     }
     await probing;
 });
+
+it("releases the half-open probe when message serialization fails", async () => {
+    const timer = controlledClock();
+    const model = new ExternalModel("probe", 1, failure);
+    const group = switcher([{ provider: "A", model }]);
+    await expect(group.chat(options())).rejects.toMatchObject({ code: "MODEL.ALL_FAILED_IN_GROUP" });
+    timer.cooldown();
+    model.reply = async () => response("recovered");
+    const cyclic: any = { role: "user", content: "hello" };
+    cyclic.self = cyclic;
+    await expect(group.chat({ messages: [cyclic] })).rejects.toBeInstanceOf(TypeError);
+    expect((await group.chat(options())).text).toBe("recovered");
+});

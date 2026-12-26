@@ -44,7 +44,7 @@ function fixture() {
         activeTurnSettlements: new Map(),
         resettingHistory: new Set(),
         historyTargets: new Map(),
-        resetStimuli: new Map(),
+        bufferedStimuli: new Map(),
         ctx,
         config,
         willing,

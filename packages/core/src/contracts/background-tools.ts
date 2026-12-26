@@ -5,5 +5,6 @@ export interface BackgroundToolsConfig {
     allowedTools?: string[];
     maxConcurrent: number;
     maxRetained: number;
+    completionQueueCapacity?: number;
     timeoutMs: number;
 }

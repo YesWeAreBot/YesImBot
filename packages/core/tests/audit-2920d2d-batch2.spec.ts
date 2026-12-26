@@ -392,24 +392,11 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
         const ctx: any = stubCtx({}, { on: () => () => {}, filter: () => true });
         const willing = new WillingnessManager(ctx, Config({}), loggingStub(logger));
 
-        const coldSession: any = {
-            platform: "onebot",
-            selfId: "bot-1",
-            channelId: "cold-group",
-            guildId: "cold-group",
-            isDirect: false,
-            content: "hello",
-            bot: { selfId: "bot-1" },
-            stripped: { atSelf: false, content: "hello" },
-            elements: [],
-            resolve: (v: unknown) => v,
-        };
-        const hotSession: any = { ...coldSession, channelId: "hot-group", guildId: "hot-group" };
         const coldKey = replyKey({ platform: "onebot", selfId: "bot-1", channelId: "cold-group", isDirect: false });
         const hotKey = replyKey({ platform: "onebot", selfId: "bot-1", channelId: "hot-group", isDirect: false });
 
-        willing.addBackgroundWillingness(coldSession, coldKey, 45);
-        willing.addBackgroundWillingness(hotSession, hotKey, 45);
+        (willing as any).willingnessScores.set(coldKey, 45);
+        (willing as any).willingnessScores.set(hotKey, 45);
         expect(willing.getCurrentWillingness(coldKey)).toBeGreaterThan(0);
         expect(willing.getCurrentWillingness(hotKey)).toBeGreaterThan(0);
 
@@ -432,7 +419,7 @@ describe("audit 2920d2d batch 2 (#08, #09, #10, #11, #12, #14)", () => {
             topicScores: new Map(),
             continuationReads: new Map(),
             continuationEpochs: new Map(),
-            startupStimuli: [],
+            bufferedStimuli: new Map(),
             scheduler: { cancelMatching: vi.fn() },
             decisions: { update: vi.fn() },
             worldState: { l2_manager: { getChannelType: () => "guild" } },

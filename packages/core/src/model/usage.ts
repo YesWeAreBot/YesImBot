@@ -6,15 +6,10 @@ import path from "node:path";
 import type { Context } from "koishi";
 
 import { beginContextSnapshot, captureContextSnapshot, clearContextSnapshots, MAX_CONTEXT_SNAPSHOT_BYTES } from "./context-snapshot";
+import { emptyUsage, normalizeUsage, type TokenUsage } from "./token-usage";
 import { resolveUsageOwner, UsageOwner } from "./usage-owner";
+export { normalizeUsage, type TokenUsage } from "./token-usage";
 
-export interface TokenUsage {
-    in: number | null;
-    out: number | null;
-    cr: number | null;
-    cw: number | null;
-    total: number | null;
-}
 export interface UsageScope {
     purpose?: string;
     platform?: string;
@@ -52,47 +47,6 @@ const scopes = new AsyncLocalStorage<UsageScope>();
 export function withUsageScope<T>(scope: UsageScope, fn: () => T, inherit = true): T {
     return scopes.run({ ...(inherit ? scopes.getStore() : {}), ...scope }, fn);
 }
-const number = (...values: unknown[]): number | null =>
-    (values.find((value) => typeof value === "number" && Number.isFinite(value) && value >= 0) as number) ?? null;
-const emptyUsage = (): TokenUsage => ({ in: null, out: null, cr: null, cw: null, total: null });
-
-/** Anthropic excludes cached input from input_tokens; OpenAI includes it in prompt_tokens. */
-export function normalizeUsage(value: any): TokenUsage {
-    if (!value || typeof value !== "object") return emptyUsage();
-    let input = number(value.prompt_tokens, value.input_tokens, value.total_input_tokens, value.promptTokens, value.inputTokens);
-    if (input === null && typeof value.prompt_cache_miss_tokens === "number" && typeof value.prompt_cache_hit_tokens === "number")
-        input = number(value.prompt_cache_miss_tokens + value.prompt_cache_hit_tokens);
-    const out = number(value.completion_tokens, value.output_tokens, value.total_output_tokens, value.completionTokens, value.outputTokens);
-    const cr = number(
-        value.prompt_tokens_details?.cached_tokens,
-        value.input_tokens_details?.cached_tokens,
-        value.cache_read_input_tokens,
-        value.prompt_cache_hit_tokens,
-        value.cached_tokens,
-    );
-    const cw = number(
-        value.cache_creation_input_tokens,
-        value.cache_creation && number(value.cache_creation.ephemeral_5m_input_tokens, value.cache_creation.ephemeral_1h_input_tokens) !== null
-            ? (number(value.cache_creation.ephemeral_5m_input_tokens) ?? 0) + (number(value.cache_creation.ephemeral_1h_input_tokens) ?? 0)
-            : undefined,
-        value.prompt_tokens_details?.cache_write_tokens,
-        value.input_tokens_details?.cache_write_tokens,
-    );
-    if (
-        value.prompt_tokens === undefined &&
-        input !== null &&
-        (value.cache_read_input_tokens !== undefined || value.cache_creation_input_tokens !== undefined || value.cache_creation !== undefined)
-    )
-        input += (cr ?? 0) + (cw ?? 0);
-    return {
-        in: input,
-        out,
-        cr,
-        cw,
-        total: number(value.total_tokens, value.totalTokens) ?? (input !== null && out !== null ? input + out : null),
-    };
-}
-
 /** Text heuristic only; image/audio payloads cannot be inferred from byte size. */
 export function estimateTokens(value: unknown): number | null {
     if (value == null) return null;

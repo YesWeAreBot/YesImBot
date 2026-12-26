@@ -153,3 +153,24 @@ it("expires during a stalled reply and does not let quiet-period resets extend t
         f.scheduler.dispose();
     }
 });
+
+it("uses the winning trigger's stack and releases idle debounce handles", async () => {
+    const { scheduler } = setup();
+    const execute = vi.spyOn(scheduler as any, "executeTask");
+    function firstTrigger() {
+        scheduler.schedule(stimulus("first"));
+    }
+    function replacementTrigger() {
+        scheduler.schedule(stimulus("second"));
+    }
+    firstTrigger();
+    replacementTrigger();
+    await vi.advanceTimersByTimeAsync(11);
+    expect(execute).toHaveBeenCalledTimes(1);
+    expect(execute.mock.calls[0][2]).toContain("replacementTrigger");
+    expect((scheduler as any).debouncedReplyTasks.size).toBe(0);
+    firstTrigger();
+    await vi.advanceTimersByTimeAsync(11);
+    expect(execute.mock.calls[1][2]).toContain("firstTrigger");
+    scheduler.dispose();
+});
