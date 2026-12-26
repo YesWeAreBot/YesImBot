@@ -8,6 +8,8 @@ export interface RenderOptions {
      * 兼容旧配置；数据不再递归渲染
      */
     maxDepth?: number;
+    /** Called only when the standard message partial actually expands the body. */
+    onMessageContent?: (item: object) => void;
 }
 
 /**
@@ -31,13 +33,18 @@ export interface IRenderer {
  * 只渲染可信模板一次
  */
 export class MustacheRenderer implements IRenderer {
-    public render(templateContent: string, scope: Record<string, any>, partials?: Record<string, string>, _options?: RenderOptions): string {
+    public render(templateContent: string, scope: Record<string, any>, partials?: Record<string, string>, options?: RenderOptions): string {
         // Templates and partials are trusted code; inserted values are terminal data.
         // Re-rendering the output would interpret user messages and tool results as templates.
         return Mustache.render(
             templateContent,
             {
                 ...scope,
+                _historyMessageContent(this: Record<string, unknown>) {
+                    const content = this.content;
+                    if (typeof content === "string" && content.trim()) options?.onMessageContent?.(this);
+                    return content;
+                },
                 _hasToolResult(this: Record<string, unknown>) {
                     return Object.hasOwn(this, "result") && this.result !== undefined;
                 },

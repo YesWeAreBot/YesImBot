@@ -81,6 +81,8 @@ it("does not refresh an older topic merely because attention chooses its accumul
             ],
         });
         expect(decision.scoreKey).toBe("old-topic");
+        expect(decision.calculation.effectiveGain).toBe(0);
+        expect(decision.messageGain).toBe(12);
         manager.startDecayCycle();
         await vi.advanceTimersByTimeAsync(1000);
         expect(manager.getCurrentWillingness("old-topic")).toBeCloseTo(12 * Math.pow(0.5, 1 / 100), 10);

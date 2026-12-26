@@ -147,6 +147,8 @@ const reasons: Record<string, string> = {
     scheduled_task: "等待执行定时任务",
     reminder_invalidated: "提醒已取消或权限已变化",
     deferred_queue_full: "延迟回复会话数已达上限",
+    busy_already_read: "同轮有效决策已看到这条消息，不再重复调度",
+    busy_below_threshold: "忙时积压未达到续接门槛",
     deferred_expired: "延迟回复等待超时",
     debounce_replaced: "被合并后的新消息替代",
     assessment_replaced: "语义判断被新消息替代",

@@ -207,3 +207,19 @@ it("does not invent a complete usage total when a DeepSeek search round omits in
     expect(reply.usage?.total_tokens).toBeUndefined();
     expect(reply.usage?.completion_tokens).toBe(3);
 });
+
+it("starts a fresh Gemini interaction after a paused delivery instead of reusing unsent text", async () => {
+    const response = {
+        status: "requires_action",
+        id: "prior",
+        steps: [{ type: "function_call", name: "send_message", id: "send", arguments: { message: "sent<sep/>unsent" } }],
+    };
+    const f = await fixture("Google Gemini", "gemini-4-neon", { interactionUpdates: true }, [response, response]);
+    await withInteractionCycle(async () => {
+        await f.ask(["send_message"]);
+        recordInteractionResult("send_message", "paused");
+        await f.ask(["send_message"]);
+    });
+    expect(f.seen[1].body.previous_interaction_id).toBeUndefined();
+    expect(f.seen[1].body.input.map((item: any) => item.type)).toEqual(["user_input"]);
+});

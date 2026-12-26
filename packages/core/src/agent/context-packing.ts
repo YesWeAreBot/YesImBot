@@ -1,7 +1,7 @@
 import { conversationChannelId } from "../shared/utils/conversation-scope";
 import { manualRecallOwners } from "../world/manual-recall";
 import type { AgentStimulus, L1HistoryItem, WorldState } from "../world/types";
-import { toolEventDetails } from "./projection";
+import { chronologicalEvents, toolEventDetails } from "./projection";
 
 /** Identity-only routing metadata: never a model-inferred topic or user intention. */
 export interface ConversationFocus {
@@ -92,7 +92,7 @@ export async function packWorldState(
         report.reason = "soft_budget_disabled";
         return { worldState: world, report };
     }
-    const history = [...world.l1_working_memory.processed_events, ...world.l1_working_memory.new_events];
+    const history = chronologicalEvents(world.l1_working_memory);
     const removed = new Set<L1HistoryItem>();
     const protectedIds = new Set([
         ...options.focus.triggerMessageIds,

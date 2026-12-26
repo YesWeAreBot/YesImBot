@@ -144,7 +144,25 @@ export default class CoreUtilExtension {
                 guildId: guild?.id ?? (bot === session.bot && channelId === session.channelId ? session.guildId : undefined),
                 isDirect: channel?.type === Universal.Channel.Type.DIRECT || (bot === session.bot && channelId === session.channelId && session.isDirect),
             });
-            await this.sendMessagesWithHumanLikeDelay(messages, bot, channelId, session, channel, userId, guild, delivery, publish, authorize);
+            const paused = await this.sendMessagesWithHumanLikeDelay(
+                messages,
+                bot,
+                channelId,
+                session,
+                channel,
+                userId,
+                guild,
+                delivery,
+                publish,
+                authorize,
+                target == null && self_id == null && target_type == null && guild_id == null ? args.toolContext?.pauseBetweenSegments : undefined,
+            );
+            if (paused) {
+                const progress = { ...delivery, paused: true };
+                args.toolContext?.reportMetadata?.({ delivery: progress });
+                this.logger.info(`发送目标 ${destination} · 已确认 ${delivery.sentMessages}/${delivery.totalMessages} 段，暂停剩余发送`);
+                return Success({ state: "paused", sentMessages: delivery.sentMessages, totalMessages: delivery.totalMessages }, { delivery: progress });
+            }
 
             publish();
             this.logger.info(`发送目标 ${destination} · 适配器已确认 ${delivery.messageIds.length} 条消息`);
@@ -435,7 +453,8 @@ export default class CoreUtilExtension {
         delivery = { messageIds: [] as string[], sentMessages: 0, totalMessages: messages.length, inFlight: false, deliveryUnknown: false },
         publish: () => void = () => {},
         authorize: () => void = () => {},
-    ): Promise<void> {
+        pauseBetweenSegments?: () => boolean,
+    ): Promise<boolean> {
         const sameSession =
             bot === originalSession.bot &&
             channelId === originalSession.channelId &&
@@ -482,6 +501,8 @@ export default class CoreUtilExtension {
             });
 
             authorize();
+            if (sameSession && i > 0 && delivery.sentMessages === i && !delivery.inFlight && !delivery.deliveryUnknown && pauseBetweenSegments?.() === true)
+                return true;
             // --- 发送消息 ---
             let messageIds: string[];
             let receipts: ConfirmedMessage[] | undefined;
@@ -541,6 +562,7 @@ export default class CoreUtilExtension {
                 await sleep(paragraphDelay);
             }
         }
+        return false;
     }
 
     /**

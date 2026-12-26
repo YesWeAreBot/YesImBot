@@ -272,3 +272,24 @@ it("packs a uniquely linked receipt with its old tool turn instead of leaving a 
     expect(retained.map((item: any) => item.id)).toEqual(["recent-user", "trigger"]);
     expect(packed.report.droppedEvents).toBe(3);
 });
+
+it("protects the actual last message and the late trigger across an interleaved reply", async () => {
+    const trigger = { ...message("trigger"), timestamp: new Date(35000) };
+    const sent = { ...message("sent"), timestamp: new Date(46000), sender: { id: "bot" } };
+    const world = state([message("old"), sent], [trigger]);
+    const result = await packWorldState(world, { budgetTokens: 150, focus: deriveConversationFocus(stimulus, world), estimate: count });
+    expect(result.worldState.l1_working_memory.processed_events).toEqual([sent]);
+    expect(result.worldState.l1_working_memory.new_events).toEqual([trigger]);
+    expect(result.report).toMatchObject({ droppedEvents: 1, protectedOverBudget: true });
+});
+
+it("does not let an earlier unprocessed source displace the latest message on a scheduled turn", async () => {
+    const pending = { ...message("pending"), timestamp: new Date(35000) };
+    const latest = { ...message("latest"), timestamp: new Date(46000) };
+    const world = state([latest], [pending]);
+    const focus = deriveConversationFocus({ ...stimulus, type: "scheduled_task", payload: {} }, world);
+    const result = await packWorldState(world, { budgetTokens: 150, focus, estimate: count });
+    expect(result.worldState.l1_working_memory.processed_events).toEqual([latest]);
+    expect(result.worldState.l1_working_memory.new_events).toEqual([]);
+    expect(result.report.protectedOverBudget).toBe(false);
+});

@@ -20,7 +20,13 @@ export function withInteractionCycle<T>(fn: () => T) {
     return cycles.run({}, fn);
 }
 export function recordInteractionResult(name: string, status: string) {
-    const previous = cycles.getStore()?.previous;
+    const cycle = cycles.getStore();
+    // A paused send includes an unsubmitted tail in its original arguments. Start clean, even in reference mode.
+    if (cycle && name === "send_message" && status === "paused") {
+        cycle.previous = undefined;
+        return;
+    }
+    const previous = cycle?.previous;
     if (!previous) return;
     const call = previous.calls[previous.results.length];
     if (call?.name !== name) return;

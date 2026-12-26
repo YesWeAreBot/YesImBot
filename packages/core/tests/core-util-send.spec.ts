@@ -1,16 +1,20 @@
+import { readFileSync } from "node:fs";
+
 import memory from "@koishijs/plugin-database-memory";
 import { Bot, Context, MessageEncoder, h } from "koishi";
 import { OneBotMessageEncoder } from "koishi-plugin-adapter-onebot";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
+import { HeartbeatProcessor } from "../src/agent/heartbeat-processor";
 import { withReplyTurn } from "../src/agent/reply-turn";
 import CoreUtilExtension from "../src/extension/builtin/core-util";
+import { PromptService } from "../src/prompt/service";
 import { TableName } from "../src/shared/constants";
 import { MessageDeliveryError } from "../src/shared/message-delivery";
 import { EventListenerManager } from "../src/world/event-listener";
 import { readMessageWindowPage } from "../src/world/message-window";
 import { WorldStateService } from "../src/world/service";
-import { botFixture, loggingStub } from "./helpers/yesimbot";
+import { botFixture, loggingStub, stubCtx } from "./helpers/yesimbot";
 
 function setup(send: (...args: any[]) => Promise<string[]> = async () => ["sent"]) {
     const events: any[] = [];
@@ -510,4 +514,254 @@ it("requires an exact destination grant and rechecks it after media preparation"
     };
     expect((await f.tool.sendMessage({ session: f.session, target: "qq:other", message: "hello" } as any)).status).toBe("error");
     expect(sends).toBe(0);
+});
+
+it.each(["pause", "continue", "explicit", "unknown", "abort"])("checks a confirmed segment boundary after typing: %s", async (mode) => {
+    vi.useFakeTimers();
+    const sent: string[] = [];
+    const checks: number[] = [];
+    const snapshots: any[] = [];
+    let late = false;
+    const f = setup(async (_channel, content) => {
+        sent.push(content);
+        if (sent.length === 1) return ["a", "b"];
+        if (mode === "unknown") return [];
+        return [`id-${sent.length}`];
+    });
+    f.ctx.yesimbot.asset.encode = async (text: string) => {
+        if (text === "third")
+            setTimeout(() => {
+                late = true;
+                if (mode === "abort") f.dispose();
+            }, 5);
+        return text;
+    };
+    vi.spyOn(f.tool as any, "getTypingDelay").mockReturnValue(20);
+    try {
+        const result = f.tool.sendMessage({
+            session: f.session,
+            message: "first<sep/>second<sep/>third<sep/>last",
+            ...(mode === "explicit" ? { target: "qq:group" } : {}),
+            toolContext: {
+                reportMetadata: (meta: any) => snapshots.push(structuredClone(meta.delivery)),
+                pauseBetweenSegments: () => {
+                    checks.push(sent.length);
+                    return mode !== "continue" && late;
+                },
+            },
+        });
+        await vi.runAllTimersAsync();
+        const reply = await result;
+        const stopped = ["pause", "unknown", "abort"].includes(mode);
+        expect(sent).toEqual(stopped ? ["first", "second"] : ["first", "second", "third", "last"]);
+        expect(checks).toEqual(mode === "explicit" ? [] : mode === "continue" ? [1, 2, 3] : mode === "pause" ? [1, 2] : [1]);
+        expect(reply.status).toBe(["unknown", "abort"].includes(mode) ? "error" : "success");
+        const delivery = reply.metadata?.delivery;
+        expect(delivery.sentMessages).toBe(mode === "unknown" ? 1 : sent.length);
+        expect(delivery.totalMessages).toBe(4);
+        expect(delivery.deliveryUnknown).toBe(mode === "unknown");
+        expect(!!delivery.paused).toBe(mode === "pause");
+        expect(delivery.messageIds).toEqual(mode === "unknown" ? ["a", "b"] : stopped ? ["a", "b", "id-2"] : ["a", "b", "id-2", "id-3", "id-4"]);
+        expect(snapshots.some((s) => s.inFlight && s.deliveryUnknown)).toBe(true);
+        expect(snapshots.filter((s) => s.paused && (s.inFlight || s.deliveryUnknown))).toEqual([]);
+    } finally {
+        vi.useRealTimers();
+    }
+});
+
+it.each([
+    "replay",
+    "edited-replay",
+    "mixed-replay",
+    "reuse",
+    "native",
+    "fallback",
+    "stream",
+    "edit",
+    "reference",
+    "silent",
+    "rewrite",
+    "failed",
+    "hidden",
+    "budget",
+    "disabled",
+    "unknown",
+    "no-change",
+    "explicit",
+    "prior-write",
+    "already-reviewed",
+])("resolves only unsubmitted segments: %s", async (mode) => {
+    vi.useFakeTimers();
+    const sent: string[] = [],
+        requests: string[] = [],
+        statuses: string[] = [],
+        reads: string[][] = [],
+        events: any[] = [],
+        receipts: any[] = [];
+    const replay = mode.endsWith("replay");
+    let writes = 0;
+    const first = "ONE<sep/>TWO<sep/>THREE<sep/>FOUR";
+    const native = ["native", "fallback"].includes(mode);
+    const f = setup(async (_channel, text) => {
+        sent.push(text);
+        if (mode === "unknown" && text === "TWO") return [];
+        return text === "ONE" ? ["m1", "m2"] : [`id-${text}`];
+    });
+    Object.assign(f.session, { userId: "owner", messageId: "start" });
+    const add = (id: string) =>
+        events.push({ type: "message", is_message: true, id, content: `body-${id}`, sender: { id: "owner" }, elements: [], timestamp: new Date() });
+    add("start");
+    f.ctx.yesimbot.asset.encode = async (text: string) => {
+        if (text === "THREE" && mode !== "no-change") setTimeout(() => add("late"), 5);
+        return text;
+    };
+    vi.spyOn(f.tool as any, "getTypingDelay").mockReturnValue(20);
+    const ctx = stubCtx({}),
+        logging = loggingStub();
+    const prompt = new PromptService(ctx, {} as any, logging);
+    const userTemplate = mode === "hidden" ? "custom" : "{{#WORLD_STATE}}{{> agent.partial.world_state}}{{/WORLD_STATE}}";
+    prompt.registerTemplate("agent.system", "test");
+    prompt.registerTemplate("agent.user", userTemplate);
+    for (const name of ["world_state", "l1_history_item"])
+        prompt.registerTemplate(`agent.partial.${name}`, readFileSync(new URL(`../resources/templates/${name}.mustache`, import.meta.url), "utf8"));
+    const tools = ["send_message", "write"].map((name) => ({
+        name,
+        description: name,
+        parameters: () => ({}),
+        parametersJSONSchema: { type: "object", properties: {} },
+    }));
+    const processor = new HeartbeatProcessor(
+        ctx,
+        {
+            heartbeat: mode === "budget" ? 1 : 4,
+            contextInputBudgetTokens: 0,
+            userTemplate,
+            nativeToolCalling: native,
+            streamAction: mode === "stream",
+            newMessageStrategy: "immediate",
+            busyFollowUp: {
+                betweenSegmentsRefresh: mode !== "disabled",
+                beforeSendRefresh: mode === "already-reviewed",
+                draftMode: mode === "reference" ? "reference" : "full",
+            },
+        } as any,
+        {
+            logging,
+            prompt,
+            world: {} as any,
+            contextBuilder: {
+                build: async () => ({
+                    toolSchemas: tools,
+                    memoryBlocks: [],
+                    worldState: {
+                        channel: { id: "group", platform: "qq" },
+                        self: { id: "bot" },
+                        l1_working_memory: { processed_events: [], new_events: [...events] },
+                    },
+                }),
+                buildMultimodalUserMessage: async (t: string) => t,
+            } as any,
+            tool: {
+                getAvailableTools: () => tools,
+                getTool: (name: string) => tools.find((t) => t.name === name),
+                invoke: async (name: string, params: any, session: any, toolContext: any) => {
+                    if (name === "write") {
+                        writes++;
+                        return { status: "success" };
+                    }
+                    const result = await f.tool.sendMessage({ ...params, session, toolContext });
+                    receipts.push(result.metadata?.delivery);
+                    return result;
+                },
+            } as any,
+            l1: {
+                recordHeartbeat: async () => {},
+                recordThought: async () => {},
+                recordAction: async (turnId: string, _p: string, _c: string, a: any) => {
+                    const actionId = `action-${events.length}`;
+                    events.push({ ...a, type: "agent_action", is_agent_action: true, actionId, turnId, timestamp: new Date() });
+                    return actionId;
+                },
+                recordObservation: async (actionId: string, _p: string, _c: string, obs: any) =>
+                    events.push({ ...obs, type: "agent_observation", is_agent_observation: true, actionId, timestamp: new Date() }),
+            } as any,
+            model: {
+                chat: async (options: any) => {
+                    const text = options.messages[1].content;
+                    requests.push(text);
+                    const index = requests.length;
+                    if (index === 1 && mode === "already-reviewed") add("early");
+                    if (index > 1 && mode === "failed") throw new Error("offline");
+                    const draft = JSON.parse(text.split("<reply_draft>")[1]?.split("</reply_draft>")[0] ?? "{}");
+                    const send = { function: "send_message", params: { message: first, ...(mode === "explicit" ? { target: "qq:group" } : {}) } };
+                    const actions =
+                        index === 1
+                            ? mode === "prior-write"
+                                ? [{ function: "write", params: {} }, send]
+                                : [send]
+                            : mode === "replay"
+                              ? [send]
+                              : mode === "mixed-replay"
+                                ? [
+                                      { function: "write", params: {} },
+                                      { function: "send_message", params: { message: "  TWO  " } },
+                                  ]
+                                : mode === "edited-replay"
+                                  ? [{ function: "use_reply_draft", params: { draft_id: draft.id, part: 1, replacement: "ONE" } }]
+                                  : mode === "silent"
+                                    ? []
+                                    : mode === "rewrite"
+                                      ? [{ function: "send_message", params: { message: "OK" } }]
+                                      : [
+                                            {
+                                                function: "use_reply_draft",
+                                                params: { draft_id: draft.id, ...(mode === "edit" ? { part: 1, replacement: "UPDATED" } : {}) },
+                                            },
+                                        ];
+                    if (mode === "native")
+                        return { toolCalls: actions.map((a, i) => ({ toolName: a.function, toolCallId: `call-${i}`, args: JSON.stringify(a.params) })) };
+                    return { text: JSON.stringify({ thoughts: {}, actions, request_heartbeat: false }) };
+                },
+            } as any,
+        },
+    );
+    try {
+        const result = processor.runCycle(
+            { type: "user_message", session: f.session, payload: { messageIds: ["start"] } } as any,
+            (status) => statuses.push(status),
+            (ids) => reads.push([...ids]),
+            (seen, visible) =>
+                events.filter((e) => e.type === "message" && e.id !== "start" && !seen.has(e.id) && (!visible || visible.has(e.id))).map((e) => e.id),
+        );
+        await vi.runAllTimersAsync();
+        expect(await result).toBe(true);
+        const paused = !["budget", "disabled", "unknown", "no-change", "explicit", "prior-write", "already-reviewed"].includes(mode);
+        const review = paused && mode !== "hidden";
+        const tail =
+            replay || ["silent", "failed", "hidden", "unknown"].includes(mode)
+                ? []
+                : mode === "rewrite"
+                  ? ["OK"]
+                  : [mode === "edit" ? "UPDATED" : "THREE", "FOUR"];
+        expect(sent).toEqual(["ONE", "TWO", ...tail]);
+        expect(!!receipts[0].paused).toBe(paused);
+        expect(requests).toHaveLength(review || mode === "already-reviewed" ? 2 : 1);
+        expect(writes).toBe(mode === "prior-write" ? 1 : 0);
+        expect(statuses).toEqual([replay || ["failed", "hidden", "unknown"].includes(mode) ? "partial_delivery" : "sent"]);
+        const reviews = requests.filter((text) => text.includes("<segment_refresh>"));
+        expect(reviews).toHaveLength(Number(review));
+        for (const text of reviews) {
+            expect(text).toContain("body-late");
+            expect(text).not.toContain("<before_send_refresh>");
+            const progress = JSON.parse(text.split("<segment_refresh>")[1].split("</segment_refresh>")[0]);
+            expect(progress).toMatchObject({ sentMessages: 2, totalMessages: 4, messageIds: ["m1", "m2", "id-TWO"], confirmed: ["ONE", "TWO"] });
+            const draft = JSON.parse(text.split("<reply_draft>")[1].split("</reply_draft>")[0]);
+            expect(draft.parts).toBe(2);
+            expect(draft.message).toBe(mode === "reference" ? undefined : "THREE<sep/>FOUR");
+            expect(text.split("THREE").length - 1).toBe(mode === "reference" ? 0 : 1);
+        }
+        expect(reads.some((ids) => ids.includes("late"))).toBe(review && !replay && mode !== "failed");
+    } finally {
+        vi.useRealTimers();
+    }
 });

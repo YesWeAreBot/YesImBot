@@ -18,6 +18,8 @@ export function toolEventSummary(name: string, result: ToolCallResult): string {
             ? `，已完整发送 ${delivery.sentMessages}/${delivery.totalMessages} 段`
             : "";
     const unknown = delivery.deliveryUnknown === true || delivery.inFlight === true ? "；仍有消息送达结果未知" : "";
+    if (result.status === "success" && delivery.paused === true && !unknown)
+        return `工具 ${operation} 已暂停；已确认 ${count} 条消息${segments}，其余未提交。请勿重发已送达内容。`;
     return `工具 ${operation} ${state}；已确认 ${count} 条消息${segments}${unknown}。${result.status !== "success" || unknown ? "请勿自动重发。" : ""}`;
 }
 

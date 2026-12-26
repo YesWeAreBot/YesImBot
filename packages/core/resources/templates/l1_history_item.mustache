@@ -1,5 +1,5 @@
 {{#is_message}}
-<message>[{{id}}|{{#timestamp}}{{_formatDate}}{{/timestamp}}|{{sender.name}}({{sender.id}})] {{content}}</message>
+<message>[{{id}}|{{#timestamp}}{{_formatDate}}{{/timestamp}}|{{sender.name}}({{sender.id}})] {{_historyMessageContent}}</message>
 {{/is_message}}
 {{#is_agent_thought}}
 <thoughts>

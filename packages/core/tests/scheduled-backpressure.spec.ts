@@ -47,7 +47,7 @@ function stimulus(id: string, type = "user_message", channelCid = "bot:group") {
     } as any;
 }
 
-it("slow generation", async () => {
+it("bounds reminders and coalesces 500 busy messages into the latest user trigger", async () => {
     const f = setup({ scheduledQueueCapacity: 3, deferredQueueCapacity: 1 });
     try {
         f.scheduler.schedule(stimulus("active"));
@@ -63,7 +63,9 @@ it("slow generation", async () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(f.calls.map((c) => c.id)).toEqual(["active", "r0", "done"]);
         f.releaseCompletion();
-        expect(f.scheduler["skippedStimulus"].size).toBe(1);
+        await vi.advanceTimersByTimeAsync(150);
+        expect(f.calls.map((c) => c.id)).toEqual(["active", "r0", "done", "r1", "r2", "m499"]);
+        expect(vi.getTimerCount()).toBe(0);
     } finally {
         f.scheduler.dispose();
         f.release();

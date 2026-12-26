@@ -244,6 +244,20 @@ export const VisionConfigSchema: Schema<VisionConfig> = Schema.object({
     detail: Schema.union(["low", "high", "auto"]).default("low").description("图片细节等级（仅对支持 detail 参数的模型生效）"),
 });
 
+export interface BusyFollowUpConfig {
+    draftMode?: "off" | "full" | "reference";
+    beforeSendRefresh?: boolean;
+    betweenSegmentsRefresh?: boolean;
+    dedupeRead?: boolean;
+    minMessages?: number;
+    minWeight?: number;
+    delayMs?: number;
+    resetOn?: "none" | "eligible" | "any";
+    priority?: "user" | "background";
+    maxWaitSeconds?: number;
+    capacity?: number;
+}
+
 export type AgentBehaviorConfig = ArousalConfig &
     WillingnessConfig &
     VisionConfig & {
@@ -263,6 +277,7 @@ export type AgentBehaviorConfig = ArousalConfig &
         contextInputBudgetTokens?: number;
 
         newMessageStrategy: "skip" | "immediate" | "deferred";
+        busyFollowUp?: BusyFollowUpConfig;
         deferredProcessingTime?: number;
         pendingTriggerCapacity?: number;
         scheduledQueueCapacity?: number;
@@ -305,6 +320,41 @@ export const AgentBehaviorConfigSchema: Schema<AgentBehaviorConfig> = Schema.int
         ])
             .default("skip")
             .description("正在回复时如何处理新消息"),
+        busyFollowUp: Schema.object({
+            draftMode: Schema.union([
+                Schema.const("off").description("不提供草稿"),
+                Schema.const("full").description("展示未发送的全文和编号"),
+                Schema.const("reference").description("仅提供编号和分段数，不重复注入正文"),
+            ])
+                .default("off")
+                .description("仅在发送前或段间复查时生效。允许复用、追加或替换一个分段；只在该次决策中有效。"),
+            betweenSegmentsRefresh: Schema.boolean()
+                .default(false)
+                .description("已确认前段后，原提问者有新补充时允许暂停未发尾段并复查。与首次发送前复查共用每轮一次额度，需有剩余 heartbeat。"),
+            beforeSendRefresh: Schema.boolean()
+                .default(false)
+                .description("当前用户有新补充时，在首次发送前最多复查一次。占用剩余 heartbeat 次数，仅对复查覆盖的本人补充去重；skip 不生效。"),
+            dedupeRead: Schema.boolean().default(false).description("同轮有效决策已看到全部待续接触发的正文时，不再补回。看见不代表已经回答。"),
+            minMessages: Schema.natural()
+                .min(1)
+                .max(256)
+                .description("忙时消息数门槛（含触发消息）。与权重满足任一即可；已触发的明确 @ 或引用机器人可直接通过。"),
+            minWeight: Schema.number().min(0.001).max(1000000).description("忙时消息意愿增量之和的门槛，留空不限制。仅筛选已有触发，不能单独唤醒。"),
+            delayMs: Schema.natural().max(86400000).description("回复结束后的合并窗口（毫秒）。留空沿用预设，0 表示不额外等待。"),
+            resetOn: Schema.union([
+                Schema.const("none").description("固定窗口，合并时不延长"),
+                Schema.const("eligible").description("替换为新触发时重置"),
+                Schema.const("any").description("任何通过会话限制的用户消息都重置"),
+            ]).description("窗口重置条件"),
+            priority: Schema.union([
+                Schema.const("user").description("用户优先，窗口内暂缓定时任务与后台结果，视为普通防抖"),
+                Schema.const("background").description("允许定时任务与后台结果先执行，等待时会话仍视为忙碌"),
+            ]).description("合并窗口内的调度顺序"),
+            maxWaitSeconds: Schema.natural().min(1).max(86400).description("从最近一次接受触发起的最长等待（秒），包含当前回复用时。超时放弃。"),
+            capacity: Schema.natural().min(1).max(4096).description("可同时等待的会话数上限"),
+        })
+            .collapse()
+            .description("忙时续接覆盖项。留空继承所选预设，跳过策略不生效。"),
         pendingTriggerCapacity: Schema.natural()
             .min(1)
             .max(4096)

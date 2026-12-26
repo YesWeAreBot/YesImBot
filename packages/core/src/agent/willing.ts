@@ -434,7 +434,7 @@ export class WillingnessManager {
         assessmentMultiplier = 1,
         topic?: TopicWillingnessInput,
         continuationGain = 0,
-    ): { decision: boolean; probability: number; roll: number; calculation: WillingnessCalculation; scoreKey?: string } {
+    ): { decision: boolean; probability: number; roll: number; calculation: WillingnessCalculation; messageGain: number; scoreKey?: string } {
         const currentScoreKey = topic?.currentScoreKey ?? chatId;
         const now = Date.now();
         this._applyLazyDecay(currentScoreKey, now);
@@ -460,6 +460,8 @@ export class WillingnessManager {
         let probability = this.calculateReplyProbability(session, context, assessmentMultiplier * (topic?.multiplier ?? 1), (value) => {
             calculation = value;
         });
+        // 后续可能选中不同的焦点话题并以零增量重新计算概率，积压只累计来信自己的贡献。
+        const messageGain = calculation?.effectiveGain ?? 0;
         let scoreKey = currentScoreKey;
         if (topic) {
             const configuredPreference = topic.latestTopicPreference ?? 70;
@@ -488,7 +490,7 @@ export class WillingnessManager {
         const roll = Math.random();
         const decision = roll < probability;
 
-        return { decision, probability, roll, calculation: { ...calculation, roll } as WillingnessCalculation, ...(topic ? { scoreKey } : {}) };
+        return { decision, probability, roll, messageGain, calculation: { ...calculation, roll } as WillingnessCalculation, ...(topic ? { scoreKey } : {}) };
     }
 
     /**
